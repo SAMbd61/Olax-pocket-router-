@@ -1,0 +1,6 @@
+{
+  "name": "Olax M100 কন্ট্রোলার",
+  "description": "Olax M100 4G LTE Wi-Fi 6 পকেট রাউটার ও পাওয়ার ব্যাংক নিয়ন্ত্রণ করার জন্য বাংলা ড্যাশবোর্ড।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

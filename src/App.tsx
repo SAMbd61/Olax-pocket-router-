@@ -1,0 +1,991 @@
+import { useEffect, useState } from 'react';
+import {
+  ChevronLeft,
+  Moon,
+  RefreshCw,
+  RotateCw,
+  Sun,
+  Wifi,
+} from 'lucide-react';
+import {
+  ApnProfile,
+  GlobalSpeedLimit,
+  MacFilterMode,
+  NavTab,
+  RouterState,
+  SpeedLimitOption,
+  SpeedTestRecord,
+  WifiBandConfig,
+  WifiBandKey,
+} from './types';
+import {
+  BD_CARRIER_PRESETS,
+  INITIAL_ROUTER_STATE,
+  simulateUssdResponse,
+} from './data/presets';
+import { routerSetCommand, syncRouterStatus } from './utils/routerApi';
+import {
+  computeLteBandHexMask,
+  encodeWifiPasswordBase64,
+} from './utils/lteBands';
+import { HomeHubView } from './views/HomeHubView';
+import { NetworkManagerView } from './views/NetworkManagerView';
+import { WifiView } from './views/WifiView';
+import { ControlsView } from './views/ControlsView';
+import { DeviceInfoView } from './views/DeviceInfoView';
+import { SmsUssdView } from './views/SmsUssdView';
+import { ToolsView } from './views/ToolsView';
+import { NetworkView } from './views/NetworkView';
+import { DevicesView } from './views/DevicesView';
+import { DataView } from './views/DataView';
+
+const STORAGE_KEY = 'olax_m100_controller_state_v2';
+const SPEED_CYCLE: GlobalSpeedLimit[] = ['full', '20', '10', '5'];
+const MAC_CYCLE: MacFilterMode[] = ['off', 'blacklist', 'whitelist'];
+
+function loadInitialState(): RouterState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return INITIAL_ROUTER_STATE;
+    const parsed = JSON.parse(raw) as Partial<RouterState>;
+    return {
+      ...INITIAL_ROUTER_STATE,
+      ...parsed,
+      connection: {
+        ...INITIAL_ROUTER_STATE.connection,
+        ...(parsed.connection ?? {}),
+      },
+      signal: {
+        ...INITIAL_ROUTER_STATE.signal,
+        ...(parsed.signal ?? {}),
+      },
+      speed: {
+        ...INITIAL_ROUTER_STATE.speed,
+        ...(parsed.speed ?? {}),
+        historyDown:
+          Array.isArray(parsed.speed?.historyDown) && parsed.speed.historyDown.length >= 2
+            ? parsed.speed.historyDown
+            : INITIAL_ROUTER_STATE.speed.historyDown,
+        historyUp:
+          Array.isArray(parsed.speed?.historyUp) && parsed.speed.historyUp.length >= 2
+            ? parsed.speed.historyUp
+            : INITIAL_ROUTER_STATE.speed.historyUp,
+      },
+      battery: {
+        ...INITIAL_ROUTER_STATE.battery,
+        ...(parsed.battery ?? {}),
+      },
+      dataPlan: {
+        ...INITIAL_ROUTER_STATE.dataPlan,
+        ...(parsed.dataPlan ?? {}),
+        daily7:
+          Array.isArray(parsed.dataPlan?.daily7) && parsed.dataPlan.daily7.length > 0
+            ? parsed.dataPlan.daily7
+            : INITIAL_ROUTER_STATE.dataPlan.daily7,
+        daily30:
+          Array.isArray(parsed.dataPlan?.daily30) && parsed.dataPlan.daily30.length > 0
+            ? parsed.dataPlan.daily30
+            : INITIAL_ROUTER_STATE.dataPlan.daily30,
+      },
+      wifi: {
+        '2.4ghz': {
+          ...INITIAL_ROUTER_STATE.wifi['2.4ghz'],
+          ...(parsed.wifi?.['2.4ghz'] ?? {}),
+        },
+        '5.8ghz': {
+          ...INITIAL_ROUTER_STATE.wifi['5.8ghz'],
+          ...(parsed.wifi?.['5.8ghz'] ?? {}),
+        },
+      },
+      deviceInfo: {
+        ...INITIAL_ROUTER_STATE.deviceInfo,
+        ...(parsed.deviceInfo ?? {}),
+      },
+      apns:
+        Array.isArray(parsed.apns) && parsed.apns.length > 0
+          ? parsed.apns
+          : INITIAL_ROUTER_STATE.apns,
+      devices: Array.isArray(parsed.devices)
+        ? parsed.devices
+        : INITIAL_ROUTER_STATE.devices,
+      sms: Array.isArray(parsed.sms) ? parsed.sms : INITIAL_ROUTER_STATE.sms,
+      speedTestHistory: Array.isArray(parsed.speedTestHistory)
+        ? parsed.speedTestHistory
+        : INITIAL_ROUTER_STATE.speedTestHistory,
+      lockedBands:
+        Array.isArray(parsed.lockedBands) && parsed.lockedBands.length > 0
+          ? parsed.lockedBands
+          : INITIAL_ROUTER_STATE.lockedBands,
+      activeBands:
+        Array.isArray(parsed.activeBands) && parsed.activeBands.length > 0
+          ? parsed.activeBands
+          : INITIAL_ROUTER_STATE.activeBands,
+    };
+  } catch {
+    return INITIAL_ROUTER_STATE;
+  }
+}
+
+function getParentTab(tab: NavTab): NavTab {
+  if (tab === 'network' || tab === 'devices' || tab === 'data') return 'controls';
+  return 'home';
+}
+
+export default function App() {
+  const [state, setState] = useState<RouterState>(loadInitialState);
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [toast, setToast] = useState<string | null>(null);
+  const [rebooting, setRebooting] = useState(false);
+  const [rebootProgress, setRebootProgress] = useState(0);
+
+  const isBn = state.language === 'bn';
+  const notify = (msg: string) => setToast(msg);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [state]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', state.theme === 'dark');
+    document.documentElement.lang = state.language;
+  }, [state.theme, state.language]);
+
+  // Subtle demo speed/uptime ticker + enforces autoDisconnectOnLimit when limit reached
+  useEffect(() => {
+    if (rebooting) return;
+    const timer = window.setInterval(() => {
+      setState((prev) => {
+        if (!prev.mobileDataEnabled) {
+          return { ...prev, uptimeSeconds: prev.uptimeSeconds + 3 };
+        }
+        if (
+          prev.dataPlan.autoDisconnectOnLimit &&
+          prev.dataPlan.monthUsedGb >= prev.dataPlan.monthlyLimitGb
+        ) {
+          return {
+            ...prev,
+            mobileDataEnabled: false,
+            speed: { ...prev.speed, downMbps: 0, upMbps: 0 },
+            uptimeSeconds: prev.uptimeSeconds + 3,
+          };
+        }
+        const cap =
+          prev.globalSpeedLimit === 'full' ? 80 : Number(prev.globalSpeedLimit);
+        const nextDown = Number(
+          Math.max(5.2, Math.min(cap, prev.speed.downMbps + (Math.random() - 0.48) * 4.5)).toFixed(1)
+        );
+        const nextUp = Number(
+          Math.max(2.0, Math.min(cap * 0.45, prev.speed.upMbps + (Math.random() - 0.48) * 1.6)).toFixed(1)
+        );
+        const nextPing = Math.max(
+          18,
+          Math.min(68, Math.round(prev.speed.pingMs + (Math.random() - 0.5) * 6))
+        );
+        return {
+          ...prev,
+          uptimeSeconds: prev.uptimeSeconds + 3,
+          speed: {
+            downMbps: nextDown,
+            upMbps: nextUp,
+            pingMs: nextPing,
+            historyDown: [...prev.speed.historyDown.slice(1), nextDown],
+            historyUp: [...prev.speed.historyUp.slice(1), nextUp],
+          },
+        };
+      });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [rebooting]);
+
+  const forwardIfLive = async (
+    goformId: string,
+    params: Record<string, string | number | boolean>
+  ) => {
+    if (state.connection.mode !== 'live') return;
+    const res = await routerSetCommand(state.connection.gatewayIp, goformId, params);
+    if (!res.ok) {
+      notify(
+        isBn
+          ? 'লাইভ রাউটারে কমান্ড পাঠানো যায়নি; লোকাল স্টেট আপডেট হয়েছে।'
+          : 'Could not reach live router; updated local state.'
+      );
+    }
+  };
+
+  const syncFromLiveRouter = async (): Promise<boolean> => {
+    const res = await syncRouterStatus(state.connection.gatewayIp);
+    if (!res.ok || !res.data) return false;
+    const d = res.data;
+    setState((prev) => {
+      const rsrpVal = Number(d.lte_rsrp || d.rsrp);
+      const rsrqVal = Number(d.lte_rsrq || d.rsrq);
+      const sinrVal = Number(d.lte_snr || d.sinr);
+      const battVal = Number(d.battery_pers || d.battery_value);
+      const signalBars = Number(d.signalbar);
+      const rxThrpt = Number(d.realtime_rx_thrpt);
+      const txThrpt = Number(d.realtime_tx_thrpt);
+      const activeBandStr = d.wan_active_band || d.lte_band || '';
+      const activeBands = activeBandStr
+        ? activeBandStr
+            .split(/[,+\s]+/)
+            .filter(Boolean)
+            .map((b) => (b.startsWith('B') ? b : `B${b.replace(/[^0-9]/g, '')}`))
+        : prev.activeBands;
+
+      return {
+        ...prev,
+        carrier: d.network_provider || prev.carrier,
+        networkType:
+          d.network_type === 'LTE'
+            ? '4G LTE'
+            : d.network_type === 'LTE_CA'
+              ? '4G+'
+              : prev.networkType,
+        mobileDataEnabled:
+          d.ppp_status ? d.ppp_status.includes('connected') : prev.mobileDataEnabled,
+        activeBands: activeBands.length > 0 ? activeBands : prev.activeBands,
+        signal: {
+          ...prev.signal,
+          bars: !Number.isNaN(signalBars) && signalBars > 0 ? signalBars : prev.signal.bars,
+          rsrp: !Number.isNaN(rsrpVal) && rsrpVal !== 0 ? rsrpVal : prev.signal.rsrp,
+          rsrq: !Number.isNaN(rsrqVal) && rsrqVal !== 0 ? rsrqVal : prev.signal.rsrq,
+          sinr: !Number.isNaN(sinrVal) && sinrVal !== 0 ? sinrVal : prev.signal.sinr,
+          cellId: d.cell_id || prev.signal.cellId,
+          pci: d.lte_pci || prev.signal.pci,
+        },
+        battery: {
+          ...prev.battery,
+          percent: !Number.isNaN(battVal) && battVal > 0 ? Math.min(100, battVal) : prev.battery.percent,
+          isCharging: d.battery_charging === '1' || prev.battery.isCharging,
+        },
+        speed: {
+          ...prev.speed,
+          downMbps: !Number.isNaN(rxThrpt) && rxThrpt >= 0 ? Number((rxThrpt / 131072).toFixed(1)) : prev.speed.downMbps,
+          upMbps: !Number.isNaN(txThrpt) && txThrpt >= 0 ? Number((txThrpt / 131072).toFixed(1)) : prev.speed.upMbps,
+        },
+        wifi: {
+          ...prev.wifi,
+          '2.4ghz': {
+            ...prev.wifi['2.4ghz'],
+            ssid: d.SSID1 || prev.wifi['2.4ghz'].ssid,
+            hidden: d.HideSSID ? d.HideSSID === '1' : prev.wifi['2.4ghz'].hidden,
+            maxUsers: Number(d.MAX_Access_num) || prev.wifi['2.4ghz'].maxUsers,
+            channel: d.Channel || prev.wifi['2.4ghz'].channel,
+          },
+        },
+        deviceInfo: {
+          ...prev.deviceInfo,
+          imei: d.imei || prev.deviceInfo.imei,
+          iccid: d.iccid || prev.deviceInfo.iccid,
+          firmware: d.cr_version || d.wa_inner_version || prev.deviceInfo.firmware,
+          hardware: d.hardware_version || prev.deviceInfo.hardware,
+          wanIp: d.wan_ipaddr || prev.deviceInfo.wanIp,
+        },
+      };
+    });
+    return true;
+  };
+
+  const handleToggleData = (next: boolean) => {
+    setState((prev) => ({
+      ...prev,
+      mobileDataEnabled: next,
+      speed: next ? prev.speed : { ...prev.speed, downMbps: 0, upMbps: 0 },
+    }));
+    void forwardIfLive(next ? 'CONNECT_NETWORK' : 'DISCONNECT_NETWORK', {});
+    notify(
+      next
+        ? isBn
+          ? 'মোবাইল ডেটা চালু হয়েছে'
+          : 'Mobile data connected'
+        : isBn
+          ? 'মোবাইল ডেটা বন্ধ হয়েছে'
+          : 'Mobile data disconnected'
+    );
+  };
+
+  const handleRefreshSignal = async () => {
+    if (state.connection.mode === 'live') {
+      const ok = await syncFromLiveRouter();
+      if (ok) {
+        notify(isBn ? 'লাইভ রাউটার থেকে তথ্য সিঙ্ক হয়েছে!' : 'Synced live data from router!');
+        return;
+      }
+    }
+    setState((prev) => {
+      const rsrp = Math.max(
+        -108,
+        Math.min(-68, prev.signal.rsrp + Math.round((Math.random() - 0.5) * 6))
+      );
+      const sinr = Math.max(
+        4,
+        Math.min(28, prev.signal.sinr + Math.round((Math.random() - 0.5) * 4))
+      );
+      const bars = rsrp >= -78 ? 5 : rsrp >= -88 ? 4 : rsrp >= -96 ? 3 : rsrp >= -104 ? 2 : 1;
+      return {
+        ...prev,
+        signal: { ...prev.signal, rsrp, sinr, bars },
+      };
+    });
+    notify(isBn ? 'রাউটার তথ্য রিফ্রেশ হয়েছে' : 'Router status refreshed');
+  };
+
+  const handleReboot = () => {
+    void forwardIfLive('REBOOT_DEVICE', {});
+    setRebooting(true);
+    setRebootProgress(12);
+    let step = 12;
+    const interval = window.setInterval(() => {
+      step += 22;
+      if (step >= 100) {
+        window.clearInterval(interval);
+        setRebootProgress(100);
+        window.setTimeout(() => {
+          setRebooting(false);
+          setRebootProgress(0);
+          setState((prev) => ({ ...prev, uptimeSeconds: 5 }));
+          notify(isBn ? 'OLAX M100 সফলভাবে রিস্টার্ট হয়েছে' : 'OLAX M100 rebooted');
+        }, 350);
+      } else {
+        setRebootProgress(step);
+      }
+    }, 600);
+  };
+
+  const handleFactoryReset = () => {
+    void forwardIfLive('RESTORE_FACTORY_SETTINGS', {});
+    localStorage.removeItem(STORAGE_KEY);
+    setState(INITIAL_ROUTER_STATE);
+    setActiveTab('home');
+    notify(isBn ? 'ফ্যাক্টরি রিসেট সম্পন্ন হয়েছে' : 'Factory reset complete');
+  };
+
+  const handleSaveWifiBand = (band: WifiBandKey, next: WifiBandConfig) => {
+    setState((prev) => ({
+      ...prev,
+      wifi: { ...prev.wifi, [band]: next },
+    }));
+    void forwardIfLive('SET_WIFI_SSID1_SETTINGS', {
+      ssid: next.ssid,
+      m_SSID: next.ssid,
+      AuthMode: next.security === 'WPA3/WPA2-Mixed' ? 'WPA2PSKWPA3SAE' : next.security.replace('/WPA2-PSK', 'WPA2PSK'),
+      HideSSID: next.hidden ? '1' : '0',
+      m_HideSSID: next.hidden ? '1' : '0',
+      WPAPSK1_encode: encodeWifiPasswordBase64(next.password),
+      MAX_Access_num: next.maxUsers,
+      Channel: next.channel === 'auto' ? '0' : next.channel,
+      m_ssid_enable: next.enabled ? '1' : '0',
+      wifi_band: band === '5.8ghz' ? 'a' : 'b',
+      cipher: '1',
+    });
+    notify(
+      isBn
+        ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi সেভ হয়েছে`
+        : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved`
+    );
+  };
+
+  const handleUpdateNetwork = (patch: Partial<RouterState>) => {
+    setState((prev) => {
+      let nextApns = prev.apns;
+      if (patch.carrier && patch.carrier !== prev.carrier) {
+        const preset = BD_CARRIER_PRESETS.find((c) => c.name === patch.carrier);
+        if (preset) {
+          const exists = prev.apns.some((a) => a.apn === preset.apn);
+          nextApns = exists
+            ? prev.apns.map((a) => ({ ...a, isActive: a.apn === preset.apn }))
+            : [
+                ...prev.apns.map((a) => ({ ...a, isActive: false })),
+                {
+                  id: `apn-${Date.now()}`,
+                  name: `${preset.name} Internet`,
+                  apn: preset.apn,
+                  username: '',
+                  password: '',
+                  authType: 'none',
+                  ipType: 'IPv4v6',
+                  isActive: true,
+                },
+              ];
+        }
+      }
+      return { ...prev, ...patch, apns: nextApns };
+    });
+    if (patch.networkMode) {
+      const pref =
+        patch.networkMode === '4g_only'
+          ? 'Only_LTE'
+          : patch.networkMode === '3g_only'
+            ? 'Only_WCDMA'
+            : 'NETWORK_auto';
+      void forwardIfLive('SET_BEARER_PREFERENCE', { BearerPreference: pref });
+    }
+    if (typeof patch.roamingEnabled === 'boolean') {
+      void forwardIfLive('SET_DATA_ROAM', {
+        roam_setting_option: patch.roamingEnabled ? 'on' : 'off',
+      });
+    }
+    notify(isBn ? 'নেটওয়ার্ক সেটিংস আপডেট হয়েছে' : 'Network settings updated');
+  };
+
+  const handleApplyBandLock = (auto: boolean, bands: string[]) => {
+    const active = auto ? ['B3', 'B40'] : bands.slice(0, 2);
+    const hexMask = computeLteBandHexMask(bands, auto);
+    setState((prev) => ({
+      ...prev,
+      autoBandSelection: auto,
+      lockedBands: bands,
+      activeBands: active,
+      smartTowerEnabled: auto,
+      signal: {
+        ...prev.signal,
+        rsrp: bands.includes('B28') || bands.includes('B5') ? -79 : -84,
+      },
+    }));
+    void forwardIfLive('BAND_SELECT', {
+      is_gw_band: '0',
+      gw_band_mask: '0',
+      is_lte_band: '1',
+      lte_band_mask: hexMask,
+    });
+    notify(
+      auto
+        ? isBn
+          ? `অটো LTE ব্যান্ড চালু (${hexMask})`
+          : `Auto LTE band enabled (${hexMask})`
+        : isBn
+          ? `ব্যান্ড লক প্রয়োগ: ${bands.join(', ')} (${hexMask})`
+          : `Band lock applied: ${bands.join(', ')} (${hexMask})`
+    );
+  };
+
+  const handleCycleSpeedLimit = () => {
+    setState((prev) => {
+      const idx = SPEED_CYCLE.indexOf(prev.globalSpeedLimit);
+      const next = SPEED_CYCLE[(idx + 1) % SPEED_CYCLE.length];
+      notify(
+        next === 'full'
+          ? isBn
+            ? 'ইন্টারনেট স্পিড: ফুল স্পিড'
+            : 'Speed limit: Full Speed'
+          : isBn
+            ? `ইন্টারনেট স্পিড লিমিট: ${next} Mbps`
+            : `Speed limit: ${next} Mbps`
+      );
+      return { ...prev, globalSpeedLimit: next };
+    });
+  };
+
+  const handleCycleMacFilter = () => {
+    setState((prev) => {
+      const idx = MAC_CYCLE.indexOf(prev.macFilterMode);
+      const next = MAC_CYCLE[(idx + 1) % MAC_CYCLE.length];
+      const macList = prev.devices
+        .filter((d) => d.blocked)
+        .map((d) => d.mac)
+        .join(';');
+      void forwardIfLive('WIFI_MAC_FILTER', {
+        mac_filter_mode: next === 'off' ? '0' : next === 'blacklist' ? '1' : '2',
+        mac_filter_list: macList,
+      });
+      notify(isBn ? `MAC ফিল্টার: ${next}` : `MAC Filter: ${next}`);
+      return { ...prev, macFilterMode: next };
+    });
+  };
+
+  const pageTitles: Record<NavTab, { bn: string; en: string }> = {
+    home: { bn: 'ওলাক্স M100', en: 'OLAX M100' },
+    network_manager: { bn: 'নেটওয়ার্ক ম্যানেজার', en: 'Network Manager' },
+    wifi: { bn: 'ওয়াই-ফাই সেটিংস', en: 'Wi-Fi Settings' },
+    controls: { bn: 'কন্ট্রোল ও লিমিট', en: 'Controls and Restrictions' },
+    info: { bn: 'ডিভাইস তথ্য', en: 'Information' },
+    sms: { bn: 'ব্যালেন্স ও SMS', en: 'Balance Inquiry & SMS' },
+    tools: { bn: 'টুলস', en: 'Tools' },
+    network: { bn: 'নেটওয়ার্ক টাওয়ার ও ব্যান্ড লক', en: 'Network Towers & Band Lock' },
+    devices: { bn: 'ইউজার ম্যানেজমেন্ট', en: 'User Management' },
+    data: { bn: 'ডেটা ব্যবহার ও লিমিট', en: 'Usage & Limits' },
+  };
+
+  return (
+    <div className="olax-canvas min-h-screen text-slate-900 dark:text-slate-100">
+      {/* Rounded Deep-Teal Top Header matching all 5 screenshots */}
+      <header className="olax-teal-header sticky top-0 z-30 rounded-b-[26px] text-white shadow-md">
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {activeTab !== 'home' ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab(getParentTab(activeTab))}
+                aria-label={isBn ? 'ফিরে যান' : 'Back'}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+            ) : (
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
+                <Wifi className="h-5 w-5" />
+              </div>
+            )}
+            <h1 className="truncate font-display text-lg font-bold tracking-tight text-white sm:text-xl">
+              {isBn ? pageTitles[activeTab].bn : pageTitles[activeTab].en}
+            </h1>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setState((p) => ({ ...p, language: p.language === 'bn' ? 'en' : 'bn' }))
+              }
+              className="flex h-9 items-center justify-center whitespace-nowrap rounded-full bg-white/15 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/25"
+            >
+              {isBn ? 'EN' : 'বাংলা'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setState((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))
+              }
+              aria-label={isBn ? 'থিম পরিবর্তন' : 'Toggle theme'}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+            >
+              {state.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleRefreshSignal()}
+              aria-label={isBn ? 'রিফ্রেশ' : 'Refresh'}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+            >
+              <RefreshCw className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Optional compact shortcut bar toggled in Tools */}
+      {state.statusBarShortcuts && (
+        <div className="mx-auto mt-3 max-w-5xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#0d7279]/20 bg-white/90 px-4 py-2 text-xs shadow-xs dark:border-teal-500/20 dark:bg-[#0f1f24]">
+            <span className="font-mono tabular-nums text-[#0b5c63] dark:text-teal-300">
+              {state.battery.percent}% · {state.activeBands.join('+')} · ↓{state.speed.downMbps.toFixed(1)} Mbps
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleToggleData(!state.mobileDataEnabled)}
+                className="rounded-full bg-[#0d7279] px-3 py-1 font-semibold text-white"
+              >
+                {state.mobileDataEnabled ? (isBn ? 'ডেটা বন্ধ' : 'Data Off') : (isBn ? 'ডেটা চালু' : 'Data On')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('tools')}
+                className="rounded-full border border-[#0d7279]/30 px-3 py-1 font-semibold text-[#0b5c63] dark:text-teal-300"
+              >
+                {isBn ? 'স্পিড টেস্ট' : 'Speed Test'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Container */}
+      <main className="mx-auto max-w-5xl px-4 pb-12 pt-5 sm:px-6 sm:pt-6">
+        {activeTab === 'home' && (
+          <HomeHubView
+            state={state}
+            onNavigate={setActiveTab}
+            onToggleData={handleToggleData}
+            onToggleReverseCharging={(next) => {
+              setState((prev) => ({
+                ...prev,
+                battery: { ...prev.battery, reverseCharging: next },
+              }));
+              notify(
+                next
+                  ? isBn
+                    ? 'USB-A পাওয়ার ব্যাংক আউটপুট চালু'
+                    : 'USB-A reverse charging enabled'
+                  : isBn
+                    ? 'USB-A পাওয়ার ব্যাংক আউটপুট বন্ধ'
+                    : 'USB-A reverse charging disabled'
+              );
+            }}
+          />
+        )}
+
+        {activeTab === 'network_manager' && (
+          <NetworkManagerView
+            state={state}
+            onUpdateBattery={(patch) =>
+              setState((p) => ({ ...p, battery: { ...p.battery, ...patch } }))
+            }
+            onUpdateConnection={(patch) =>
+              setState((p) => ({ ...p, connection: { ...p.connection, ...patch } }))
+            }
+            onSyncLiveRouter={syncFromLiveRouter}
+            onForwardCommand={(goformId, params) => void forwardIfLive(goformId, params)}
+            onReboot={handleReboot}
+            onFactoryReset={handleFactoryReset}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'wifi' && (
+          <WifiView
+            state={state}
+            onToggleData={handleToggleData}
+            onSaveBand={handleSaveWifiBand}
+            onUpdateFlags={(patch) => setState((p) => ({ ...p, ...patch }))}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'controls' && (
+          <ControlsView
+            state={state}
+            onNavigate={setActiveTab}
+            onCycleSpeedLimit={handleCycleSpeedLimit}
+            onCycleMacFilter={handleCycleMacFilter}
+          />
+        )}
+
+        {activeTab === 'info' && <DeviceInfoView state={state} onNotify={notify} />}
+
+        {activeTab === 'tools' && (
+          <ToolsView
+            state={state}
+            onToggleSmartTower={(next) => {
+              setState((p) => ({
+                ...p,
+                smartTowerEnabled: next,
+                autoBandSelection: next,
+                activeBands: next ? ['B3', 'B40'] : p.activeBands,
+              }));
+              void forwardIfLive('BAND_SELECT', {
+                is_gw_band: '0',
+                gw_band_mask: '0',
+                is_lte_band: '1',
+                lte_band_mask: computeLteBandHexMask(state.lockedBands, next),
+              });
+              notify(
+                next
+                  ? isBn
+                    ? 'স্মার্ট টাওয়ার চালু হয়েছে'
+                    : 'Smart Tower enabled'
+                  : isBn
+                    ? 'স্মার্ট টাওয়ার বন্ধ হয়েছে'
+                    : 'Smart Tower disabled'
+              );
+            }}
+            onToggleShortcuts={(next) => {
+              setState((p) => ({ ...p, statusBarShortcuts: next }));
+              notify(
+                next
+                  ? isBn
+                    ? 'শর্টকাট বার চালু করা হয়েছে'
+                    : 'Shortcut bar shown'
+                  : isBn
+                    ? 'শর্টকাট বার লুকানো হয়েছে'
+                    : 'Shortcut bar hidden'
+              );
+            }}
+            onSetLanguage={(lang) => setState((p) => ({ ...p, language: lang }))}
+            onSetTheme={(theme) => setState((p) => ({ ...p, theme }))}
+            onSaveSpeedTest={(record: SpeedTestRecord) =>
+              setState((p) => ({
+                ...p,
+                speedTestHistory: [record, ...p.speedTestHistory].slice(0, 6),
+              }))
+            }
+            onImportBackup={(data) =>
+              setState((p) => ({
+                ...p,
+                wifi: data.wifi ?? p.wifi,
+                apns: Array.isArray(data.apns) && data.apns.length > 0 ? data.apns : p.apns,
+                lockedBands: Array.isArray(data.lockedBands) ? data.lockedBands : p.lockedBands,
+                autoBandSelection: data.autoBandSelection ?? p.autoBandSelection,
+                simPhoneNumber: data.simPhoneNumber ?? p.simPhoneNumber,
+                globalSpeedLimit: data.globalSpeedLimit ?? p.globalSpeedLimit,
+                smartTowerEnabled: data.smartTowerEnabled ?? p.smartTowerEnabled,
+                statusBarShortcuts: data.statusBarShortcuts ?? p.statusBarShortcuts,
+                dataPlan: data.dataPlan ? { ...p.dataPlan, ...data.dataPlan } : p.dataPlan,
+                battery: data.battery ? { ...p.battery, ...data.battery } : p.battery,
+              }))
+            }
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'sms' && (
+          <SmsUssdView
+            state={state}
+            onSendSms={(recipient, body) => {
+              setState((p) => ({
+                ...p,
+                sms: [
+                  {
+                    id: `sms-${Date.now()}`,
+                    folder: 'sent',
+                    sender: recipient,
+                    body,
+                    timestamp: isBn ? 'এইমাত্র' : 'Just now',
+                    read: true,
+                  },
+                  ...p.sms,
+                ],
+              }));
+              void forwardIfLive('SEND_SMS', { Number: recipient, MessageBody: body });
+              notify(isBn ? 'SMS পাঠানো হয়েছে' : 'SMS sent');
+            }}
+            onMarkRead={(id) => {
+              setState((p) => ({
+                ...p,
+                sms: p.sms.map((m) => (m.id === id ? { ...m, read: true } : m)),
+              }));
+              void forwardIfLive('SET_MSG_READ', { msg_id: id, tag: '0' });
+            }}
+            onDeleteSms={(id) => {
+              setState((p) => ({ ...p, sms: p.sms.filter((m) => m.id !== id) }));
+              void forwardIfLive('DELETE_SMS', { msg_id: id });
+              notify(isBn ? 'মেসেজ মুছে ফেলা হয়েছে' : 'Message deleted');
+            }}
+            onRunUssd={(code) => {
+              void forwardIfLive('USSD_PROCESS', {
+                USSD_operator: 'ussd_send',
+                USSD_send_number: code,
+              });
+              notify(isBn ? `USSD ${code} পাঠানো হয়েছে` : `USSD ${code} sent`);
+              return simulateUssdResponse(
+                code,
+                state.carrier,
+                state.dataPlan.monthUsedGb,
+                state.dataPlan.monthlyLimitGb
+              );
+            }}
+          />
+        )}
+
+        {activeTab === 'network' && (
+          <NetworkView
+            state={state}
+            onUpdateNetwork={handleUpdateNetwork}
+            onApplyBandLock={handleApplyBandLock}
+            onSetActiveApn={(apnId) => {
+              const target = state.apns.find((a) => a.id === apnId);
+              setState((p) => ({
+                ...p,
+                apns: p.apns.map((a) => ({ ...a, isActive: a.id === apnId })),
+              }));
+              if (target) {
+                void forwardIfLive('APN_PROC_EX', {
+                  apn_action: 'set_default',
+                  profile_name: target.name,
+                  wan_apn: target.apn,
+                  ppp_auth_mode: target.authType,
+                  ppp_username: target.username,
+                  ppp_passwd: target.password,
+                  pdp_type: target.ipType,
+                });
+              }
+              notify(isBn ? 'APN সক্রিয় করা হয়েছে' : 'APN activated');
+            }}
+            onAddApn={(apn: Omit<ApnProfile, 'id' | 'isActive'>) => {
+              setState((p) => ({
+                ...p,
+                apns: [
+                  ...p.apns.map((a) => ({ ...a, isActive: false })),
+                  { ...apn, id: `apn-${Date.now()}`, isActive: true },
+                ],
+              }));
+              void forwardIfLive('APN_PROC_EX', {
+                apn_action: 'save',
+                profile_name: apn.name,
+                wan_apn: apn.apn,
+                ppp_auth_mode: apn.authType,
+                ppp_username: apn.username,
+                ppp_passwd: apn.password,
+                pdp_type: apn.ipType,
+              });
+              notify(isBn ? 'নতুন APN যোগ করা হয়েছে' : 'New APN added');
+            }}
+            onDeleteApn={(apnId) => {
+              setState((p) => ({ ...p, apns: p.apns.filter((a) => a.id !== apnId) }));
+              notify(isBn ? 'APN মুছে ফেলা হয়েছে' : 'APN removed');
+            }}
+          />
+        )}
+
+        {activeTab === 'devices' && (
+          <DevicesView
+            state={state}
+            onToggleBlock={(deviceId) => {
+              setState((p) => {
+                const updated = p.devices.map((d) =>
+                  d.id === deviceId
+                    ? {
+                        ...d,
+                        blocked: !d.blocked,
+                        currentDownMbps: !d.blocked ? 0 : 2.4,
+                        currentUpMbps: !d.blocked ? 0 : 0.6,
+                      }
+                    : d
+                );
+                const macList = updated
+                  .filter((d) => d.blocked)
+                  .map((d) => d.mac)
+                  .join(';');
+                void forwardIfLive('WIFI_MAC_FILTER', {
+                  mac_filter_mode: p.macFilterMode === 'whitelist' ? '2' : '1',
+                  mac_filter_list: macList,
+                });
+                return { ...p, devices: updated, macFilterMode: p.macFilterMode === 'off' ? 'blacklist' : p.macFilterMode };
+              });
+              notify(isBn ? 'ডিভাইসের অ্যাক্সেস আপডেট হয়েছে' : 'Device access updated');
+            }}
+            onRenameDevice={(deviceId, nickname) => {
+              setState((p) => ({
+                ...p,
+                devices: p.devices.map((d) => (d.id === deviceId ? { ...d, nickname } : d)),
+              }));
+              notify(isBn ? 'ডিভাইসের নাম পরিবর্তন হয়েছে' : 'Device renamed');
+            }}
+            onSetSpeedLimit={(deviceId, limit: SpeedLimitOption) => {
+              setState((p) => ({
+                ...p,
+                devices: p.devices.map((d) =>
+                  d.id === deviceId ? { ...d, speedLimitMbps: limit } : d
+                ),
+              }));
+              notify(
+                limit === 'unlimited'
+                  ? isBn
+                    ? 'স্পিড লিমিট তুলে নেওয়া হয়েছে'
+                    : 'Speed limit removed'
+                  : isBn
+                    ? `স্পিড লিমিট ${limit} Mbps`
+                    : `Speed limit set to ${limit} Mbps`
+              );
+            }}
+            onSetMacFilterMode={(mode) => {
+              setState((p) => {
+                const macList = p.devices
+                  .filter((d) => d.blocked)
+                  .map((d) => d.mac)
+                  .join(';');
+                void forwardIfLive('WIFI_MAC_FILTER', {
+                  mac_filter_mode: mode === 'off' ? '0' : mode === 'blacklist' ? '1' : '2',
+                  mac_filter_list: macList,
+                });
+                return { ...p, macFilterMode: mode };
+              });
+              notify(isBn ? 'MAC ফিল্টার আপডেট হয়েছে' : 'MAC filter updated');
+            }}
+            onAddManualMac={(nickname, mac) => {
+              setState((p) => {
+                if (p.devices.some((d) => d.mac.toUpperCase() === mac.toUpperCase())) {
+                  notify(isBn ? 'এই MAC ঠিকানাটি তালিকায় আছে।' : 'This MAC address already exists.');
+                  return p;
+                }
+                const newDevice = {
+                  id: `dev-manual-${Date.now()}`,
+                  hostname: 'Manual-MAC',
+                  nickname,
+                  deviceType: 'iot' as const,
+                  ip: '—',
+                  mac,
+                  band: '2.4ghz' as const,
+                  connectedSinceMinutes: 0,
+                  signalRssi: -70,
+                  currentDownMbps: 0,
+                  currentUpMbps: 0,
+                  usedMb: 0,
+                  blocked: true,
+                  speedLimitMbps: 'unlimited' as const,
+                };
+                const updated = [newDevice, ...p.devices];
+                void forwardIfLive('WIFI_MAC_FILTER', {
+                  mac_filter_mode: '1',
+                  mac_filter_list: updated
+                    .filter((d) => d.blocked)
+                    .map((d) => d.mac)
+                    .join(';'),
+                });
+                notify(isBn ? `${mac} ব্লক তালিকায় যোগ হয়েছে` : `${mac} added to block list`);
+                return { ...p, devices: updated, macFilterMode: 'blacklist' };
+              });
+            }}
+          />
+        )}
+
+        {activeTab === 'data' && (
+          <DataView
+            state={state}
+            onUpdatePlan={(patch) => {
+              setState((p) => ({ ...p, dataPlan: { ...p.dataPlan, ...patch } }));
+              notify(isBn ? 'ডেটা লিমিট সেভ হয়েছে' : 'Data limit saved');
+            }}
+            onResetCounter={() => {
+              setState((p) => ({
+                ...p,
+                dataPlan: {
+                  ...p.dataPlan,
+                  todayUsedGb: 0,
+                  monthUsedGb: 0,
+                  daily7: p.dataPlan.daily7.map((d, i) =>
+                    i === p.dataPlan.daily7.length - 1 ? { ...d, downloadGb: 0, uploadGb: 0 } : d
+                  ),
+                },
+              }));
+              void forwardIfLive('CLEAR_DATA_STATISTICS', {});
+              notify(isBn ? 'ডেটা কাউন্টার রিসেট হয়েছে' : 'Data counter reset');
+            }}
+          />
+        )}
+      </main>
+
+      {/* Reboot Progress Overlay */}
+      {rebooting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-3xl border border-teal-500/20 bg-white p-6 text-center shadow-xl dark:bg-[#0f1f24]">
+            <RotateCw className="mx-auto h-9 w-9 animate-spin text-[#0d7279] dark:text-teal-400" />
+            <h3 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
+              {isBn ? 'OLAX M100 রিস্টার্ট হচ্ছে...' : 'Rebooting OLAX M100...'}
+            </h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {isBn ? 'কয়েক সেকেন্ড অপেক্ষা করুন' : 'Please wait a few seconds'}
+            </p>
+            <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+              <div
+                className="h-full rounded-full bg-[#0d7279] transition-all duration-300 dark:bg-teal-400"
+                style={{ width: `${rebootProgress}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Toast Feedback */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#094f55] px-5 py-2.5 text-sm font-medium text-white shadow-lg dark:bg-teal-400 dark:text-[#081215]"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

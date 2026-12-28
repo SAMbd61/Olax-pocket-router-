@@ -1,0 +1,97 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Hind Siliguri", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Hind Siliguri", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  background-color: #eaf2f3;
+}
+
+html.dark body {
+  background-color: #091316;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signature subtle PCB circuit background inspired by Olax mobile app */
+.olax-canvas {
+  background-color: #edf4f5;
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(14, 141, 146, 0.08) 0%, transparent 40%),
+    radial-gradient(circle at 88% 82%, rgba(11, 103, 110, 0.08) 0%, transparent 42%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cg fill='none' stroke='%230d6f76' stroke-opacity='0.09' stroke-width='1.5'%3E%3Cpath d='M20 0v50h40v60h50'/%3E%3Cpath d='M160 220v-70h-40v-40'/%3E%3Cpath d='M220 90h-55v45'/%3E%3Cpath d='M0 155h45v30h35'/%3E%3Ccircle cx='110' cy='110' r='3' fill='%230d6f76' fill-opacity='0.14'/%3E%3Ccircle cx='120' cy='110' r='3' fill='%230d6f76' fill-opacity='0.14'/%3E%3Ccircle cx='165' cy='135' r='3' fill='%230d6f76' fill-opacity='0.14'/%3E%3Ccircle cx='80' cy='185' r='3' fill='%230d6f76' fill-opacity='0.14'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+html.dark .olax-canvas {
+  background-color: #081215;
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(20, 184, 166, 0.09) 0%, transparent 40%),
+    radial-gradient(circle at 88% 82%, rgba(13, 148, 136, 0.08) 0%, transparent 42%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cg fill='none' stroke='%232dd4bf' stroke-opacity='0.07' stroke-width='1.5'%3E%3Cpath d='M20 0v50h40v60h50'/%3E%3Cpath d='M160 220v-70h-40v-40'/%3E%3Cpath d='M220 90h-55v45'/%3E%3Cpath d='M0 155h45v30h35'/%3E%3Ccircle cx='110' cy='110' r='3' fill='%232dd4bf' fill-opacity='0.12'/%3E%3Ccircle cx='120' cy='110' r='3' fill='%232dd4bf' fill-opacity='0.12'/%3E%3Ccircle cx='165' cy='135' r='3' fill='%232dd4bf' fill-opacity='0.12'/%3E%3Ccircle cx='80' cy='185' r='3' fill='%232dd4bf' fill-opacity='0.12'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.olax-teal-card {
+  background: linear-gradient(135deg, #0b6d74 0%, #0e8b90 58%, #159da2 100%);
+  box-shadow: 0 6px 18px -6px rgba(11, 103, 110, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+html.dark .olax-teal-card {
+  background: linear-gradient(135deg, #0a4e54 0%, #0d6a70 58%, #107d82 100%);
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.olax-teal-header {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='120' viewBox='0 0 180 120'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.09' stroke-width='1.4'%3E%3Cpath d='M0 20h38l16 16v38'/%3E%3Cpath d='M180 32h-42l-18 18v45'/%3E%3Cpath d='M76 0v28h28v24'/%3E%3Ccircle cx='54' cy='74' r='2.5' fill='%23ffffff' fill-opacity='0.18'/%3E%3Ccircle cx='120' cy='95' r='2.5' fill='%23ffffff' fill-opacity='0.18'/%3E%3Ccircle cx='104' cy='52' r='2.5' fill='%23ffffff' fill-opacity='0.18'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(135deg, #094f55 0%, #0d7279 52%, #138e93 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Custom subtle range slider styling */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 9999px;
+  outline: none;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #0d7279;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 5px rgba(11, 103, 110, 0.35);
+  cursor: pointer;
+}
+
+html.dark input[type="range"].studio-slider::-webkit-slider-thumb {
+  background: #2dd4bf;
+  border-color: #081215;
+}

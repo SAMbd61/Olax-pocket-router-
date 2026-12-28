@@ -1,0 +1,111 @@
+export interface ProbeResponse {
+  ok: boolean;
+  ip?: string;
+  data?: Record<string, string>;
+  error?: string;
+  message?: string;
+}
+
+export interface LoginResponse {
+  ok: boolean;
+  ip?: string;
+  result?: string;
+  method?: string;
+  error?: string;
+  message?: string;
+}
+
+export async function probeRouter(ip: string): Promise<ProbeResponse> {
+  try {
+    const res = await fetch('/api/router/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip.trim() }),
+    });
+    return (await res.json()) as ProbeResponse;
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'FETCH_ERROR',
+      message: err instanceof Error ? err.message : 'Network request failed',
+    };
+  }
+}
+
+export async function loginRouter(
+  ip: string,
+  username: string,
+  password: string
+): Promise<LoginResponse> {
+  try {
+    const res = await fetch('/api/router/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip.trim(), username: username.trim(), password }),
+    });
+    return (await res.json()) as LoginResponse;
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'FETCH_ERROR',
+      message: err instanceof Error ? err.message : 'Login request failed',
+    };
+  }
+}
+
+export async function syncRouterStatus(
+  ip: string
+): Promise<{ ok: boolean; data?: Record<string, string>; error?: string }> {
+  try {
+    const res = await fetch('/api/router/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip.trim() }),
+    });
+    return await res.json();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Sync request failed',
+    };
+  }
+}
+
+export async function routerSetCommand(
+  ip: string,
+  goformId: string,
+  params: Record<string, string | number | boolean>
+): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
+  try {
+    const res = await fetch('/api/router/set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip.trim(), goformId, params }),
+    });
+    return await res.json();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network request failed',
+    };
+  }
+}
+
+export async function routerGetCommand(
+  ip: string,
+  cmd: string
+): Promise<{ ok: boolean; data?: Record<string, string>; error?: string }> {
+  try {
+    const res = await fetch('/api/router/get', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip.trim(), cmd }),
+    });
+    return await res.json();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network request failed',
+    };
+  }
+}
