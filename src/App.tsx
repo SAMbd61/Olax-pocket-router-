@@ -426,8 +426,8 @@ export default function App() {
         const rawCode = res.data?.result !== undefined ? String(res.data.result) : res.error;
         notify(
           isBn
-            ? `রাউটার কমান্ড প্রত্যাখ্যান করেছে (${rawCode}) — নেটওয়ার্ক ম্যানেজার → রাউটার IP ও লগইন থেকে অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।`
-            : `Router rejected command (${rawCode}) — sign in under Network Manager → Router IP & Login.`
+            ? `রাউটার কমান্ড প্রত্যাখ্যান করেছে (${rawCode}) — লগআউট করে সঠিক অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।`
+            : `Router rejected command (${rawCode}) — log out and sign in again with the correct admin password.`
         );
       } else {
         const reason = res.detail || res.error || 'UNREACHABLE';
@@ -530,7 +530,7 @@ export default function App() {
               ? 'auto'
               : prev.networkMode;
 
-      const withinWifiGrace = Date.now() - lastWifiSaveAtRef.current < 12000;
+      const withinWifiGrace = Date.now() - lastWifiSaveAtRef.current < 20000;
       const livePass24 = decodeRouterPassword(d.WPAPSK1 || d.passphrase || d.passPhrase, d.WPAPSK1_encode);
       const livePass58 = decodeRouterPassword(d.m_WPAPSK1, d.m_WPAPSK1_encode);
       const mappedAuth58 = mapRouterAuthMode(d.m_AuthMode);
@@ -784,7 +784,16 @@ export default function App() {
       m_passphrase: encodePass ? encodedPass : next.password,
     });
 
+    const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
     void (async () => {
+      // Lock polling grace period immediately so stale reads cannot overwrite the new draft
+      lastWifiSaveAtRef.current = Date.now();
+      setState((prev) => ({
+        ...prev,
+        wifi: { ...prev.wifi, [band]: next },
+      }));
+
       const targetGoform =
         band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
       const buildPayload = band === '5.8ghz' ? buildSsid2Payload : buildSsid1Payload;
@@ -799,9 +808,44 @@ export default function App() {
       }
 
       if (res.ok) {
-        // Also update radio enable & channel if changed via SET_WIFI_INFO
+        // 1. Sequentially commit security/passphrase & SSID table so PSK/SSID update right away
+        await pause(250);
+        const secParams: Record<string, string | number | boolean> =
+          band === '5.8ghz'
+            ? {
+                m_SSID: next.ssid,
+                m_HideSSID: next.hidden ? '1' : '0',
+                m_AuthMode: authMode,
+                cipher: defaultCipher,
+                security_shared_mode: defaultCipher,
+                m_MAX_Access_num: String(next.maxUsers),
+                m_passphrase: encodedPass,
+                m_WPAPSK1_encode: encodedPass,
+              }
+            : {
+                ssid: next.ssid,
+                broadcastSsidEnabled: next.hidden ? '1' : '0',
+                AuthMode: authMode,
+                security_mode: authMode,
+                cipher: defaultCipher,
+                security_shared_mode: defaultCipher,
+                MAX_Access_num: String(next.maxUsers),
+                passphrase: encodedPass,
+                WPAPSK1_encode: encodedPass,
+              };
+        const secRes = await forwardIfLive('SET_WIFI_SECURITY_INFO', secParams, true);
+        if (!secRes.ok && secRes.error === 'ROUTER_REJECTED') {
+          await forwardIfLive(
+            band === '5.8ghz' ? 'SET_WIFI_SSID2_SECURITY_INFO' : 'SET_WIFI_SSID1_SECURITY_INFO',
+            secParams,
+            true
+          );
+        }
+
+        // 2. Await SET_WIFI_INFO sequentially (triggers live wireless radio apply on Demo-Webs)
+        await pause(250);
         if (band === '2.4ghz') {
-          void forwardIfLive(
+          await forwardIfLive(
             'SET_WIFI_INFO',
             {
               wifiEnabled: next.enabled ? '1' : '0',
@@ -810,16 +854,39 @@ export default function App() {
             },
             true
           );
+        } else {
+          await forwardIfLive(
+            'SET_WIFI_INFO',
+            {
+              wifiEnabled: '1',
+              m_ssid_enable: next.enabled ? '1' : '0',
+              m_MAX_Access_num: String(next.maxUsers),
+            },
+            true
+          );
         }
+
+        // 3. Reload ONLY the Wi-Fi radio (no full router power off/on needed)
+        await pause(250);
+        const reloadCandidates: Array<[string, Record<string, string | number | boolean>]> = [
+          ['RESTART_WIFI', { wifi_restart: '1' }],
+          ['WIFI_RESTART', {}],
+          ['SET_WIFI_RESTART', { wifi_restart: '1' }],
+          ['APPLY_WIFI', {}],
+        ];
+        for (const [cmd, payload] of reloadCandidates) {
+          const reloadRes = await forwardIfLive(cmd, payload, true);
+          // Stop if accepted OR if connection dropped (radio is already restarting)
+          if (reloadRes.ok || reloadRes.error !== 'ROUTER_REJECTED') {
+            break;
+          }
+        }
+
         lastWifiSaveAtRef.current = Date.now();
-        setState((prev) => ({
-          ...prev,
-          wifi: { ...prev.wifi, [band]: next },
-        }));
         notify(
           isBn
-            ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi রাউটারে সেভ হয়েছে!`
-            : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved to router!`
+            ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi নাম ও পাসওয়ার্ড সেভ ও অ্যাপ্লাই হয়েছে। নতুন তথ্য দিয়ে Wi-Fi পুনরায় যুক্ত করুন।`
+            : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved and applied. Reconnect using the new name/password.`
         );
       } else {
         const rawCode =
@@ -828,8 +895,8 @@ export default function App() {
             : res.detail || res.error || 'error';
         notify(
           isBn
-            ? `Wi-Fi পরিবর্তন ব্যর্থ (${rawCode}) — নেটওয়ার্ক ম্যানেজার → রাউটার IP ও লগইন থেকে সঠিক অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।`
-            : `Wi-Fi update failed (${rawCode}) — sign in under Network Manager → Router IP & Login.`
+            ? `Wi-Fi পরিবর্তন ব্যর্থ (${rawCode}) — লগআউট করে সঠিক অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।`
+            : `Wi-Fi update failed (${rawCode}) — log out and sign in again with the correct admin password.`
         );
       }
     })();

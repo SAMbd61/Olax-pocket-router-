@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -7,14 +7,13 @@ import {
   CheckCircle2,
   KeyRound,
   Moon,
-  PlugZap,
   Power,
   Radio,
   RotateCcw,
   RotateCw,
 } from 'lucide-react';
 import { RouterState, SleepTimerOption, WifiPowerMode } from '../types';
-import { loginRouter, probeRouter } from '../utils/routerApi';
+import { probeRouter } from '../utils/routerApi';
 import {
   computeLteBandHexMask,
   encodeWifiPasswordBase64,
@@ -63,7 +62,6 @@ export function NetworkManagerView({
   state,
   onUpdateBattery,
   onUpdateConnection,
-  onSyncLiveRouter,
   onForwardCommand,
   onReboot,
   onFactoryReset,
@@ -71,8 +69,6 @@ export function NetworkManagerView({
 }: NetworkManagerViewProps) {
   const isBn = state.language === 'bn';
   const [activeModal, setActiveModal] = useState<ModalKind>('none');
-  const [passwordTab, setPasswordTab] = useState<'change' | 'bridge'>('change');
-  const [probing, setProbing] = useState(false);
   const [runningDiag, setRunningDiag] = useState(false);
   const [diagResults, setDiagResults] = useState<DiagnosticItem[]>([]);
 
@@ -81,24 +77,6 @@ export function NetworkManagerView({
   const [newPassInput, setNewPassInput] = useState('');
   const [confirmPassInput, setConfirmPassInput] = useState('');
   const [passError, setPassError] = useState('');
-
-  // Connection bridge form
-  const [ipDraft, setIpDraft] = useState(state.connection.gatewayIp);
-  const [userDraft, setUserDraft] = useState(state.connection.adminUsername);
-  const [passDraft, setPassDraft] = useState(state.connection.adminPassword);
-
-  useEffect(() => {
-    if (activeModal !== 'password') {
-      setIpDraft(state.connection.gatewayIp);
-      setUserDraft(state.connection.adminUsername);
-      setPassDraft(state.connection.adminPassword);
-    }
-  }, [
-    state.connection.gatewayIp,
-    state.connection.adminUsername,
-    state.connection.adminPassword,
-    activeModal,
-  ]);
 
   const formatSleep = (val: SleepTimerOption) => {
     const found = SLEEP_OPTIONS.find((o) => o.id === val);
@@ -166,107 +144,32 @@ export function NetworkManagerView({
     setActiveModal('none');
   };
 
-  const handleSaveAdminAndTest = async () => {
-    const cleanIp = ipDraft.trim();
-    setProbing(true);
-    onUpdateConnection({
-      gatewayIp: cleanIp,
-      adminUsername: userDraft.trim() || 'admin',
-      adminPassword: passDraft,
-    });
-
-    const probe = await probeRouter(cleanIp);
-    if (!probe.ok) {
-      setProbing(false);
-      onUpdateConnection({
-        lastProbeStatus: 'error',
-        lastProbeMessage:
-          probe.message ||
-          (isBn ? 'রাউটারে পৌঁছানো যায়নি।' : 'Router unreachable from this server.'),
-      });
-      onNotify(
-        isBn
-          ? 'লোকাল রাউটারে পৌঁছানো যায়নি। Olax Wi-Fi সংযোগ ও গেটওয়ে IP যাচাই করুন।'
-          : 'Router unreachable. Verify Olax Wi-Fi connection and gateway IP.'
-      );
-      return;
-    }
-
-    const activeIp = probe.ip || cleanIp;
-    const switchedIp = activeIp !== cleanIp;
-    if (switchedIp) {
-      setIpDraft(activeIp);
-      onUpdateConnection({ gatewayIp: activeIp });
-    }
-
-    const login = await loginRouter(activeIp, userDraft.trim() || 'admin', passDraft || 'admin');
-    setProbing(false);
-    if (login.ok) {
-      onUpdateConnection({
-        gatewayIp: activeIp,
-        mode: 'live',
-        lastProbeStatus: 'ok',
-        lastProbeMessage: isBn
-          ? `${activeIp} রাউটারে সফলভাবে লগইন হয়েছে${switchedIp ? ' (অটো-ডিটেক্ট ও সেভ হয়েছে)' : ''} (${login.protocol ?? 'reqproc'} · ${login.method}${login.firmware ? ` · ${login.firmware}` : ''})।`
-          : `Authenticated to ${activeIp}${switchedIp ? ' (auto-detected & saved)' : ''} (${login.protocol ?? 'reqproc'} · ${login.method}).`,
-      });
-      await onSyncLiveRouter(activeIp);
-      onNotify(
-        isBn
-          ? switchedIp
-            ? `অটো-ডিটেক্ট: ${probe.model || activeIp} সংযুক্ত ও সেভ হয়েছে!`
-            : `লাইভ ${probe.model || 'Olax রাউটার'} সংযুক্ত ও সিঙ্ক হয়েছে!`
-          : switchedIp
-            ? `Auto-detected & connected to ${probe.model || activeIp}!`
-            : `Live ${probe.model || 'Olax router'} connected & synced!`
-      );
-    } else {
-      // Read-only telemetry works on M100 /reqproc/proc_get even before admin login
-      onUpdateConnection({
-        gatewayIp: activeIp,
-        mode: 'live',
-        lastProbeStatus: 'error',
-        lastProbeMessage: isBn
-          ? `রাউটার পাওয়া গেছে (${activeIp}${switchedIp ? ' · অটো-ডিটেক্ট' : ''} · ${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''}) এবং লাইভ স্ট্যাটাস সিঙ্ক হয়েছে। তবে সেটিংস পরিবর্তন করতে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।`
-          : `Router found (${activeIp}${switchedIp ? ' · auto-detected' : ''} · ${probe.protocol ?? 'reqproc'}) and live status synced. Enter the correct admin password to change settings.`,
-      });
-      await onSyncLiveRouter(activeIp);
-      onNotify(
-        isBn
-          ? switchedIp
-            ? `${activeIp} অটো-ডিটেক্ট হয়েছে! সেটিংস পরিবর্তনে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।`
-            : 'লাইভ স্ট্যাটাস সিঙ্ক হয়েছে! সেটিংস পরিবর্তনে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।'
-          : 'Live status synced! Enter correct admin password for write controls.'
-      );
-    }
-  };
-
   const runDiagnostics = async () => {
     setActiveModal('diagnostics');
     setRunningDiag(true);
     setDiagResults([]);
 
     const items: DiagnosticItem[] = [];
+    const currentIp = state.connection.gatewayIp.trim();
 
     // 1. Gateway IP format check
     const ipOk = /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(
-      ipDraft.trim()
+      currentIp
     );
     items.push({
       id: 'ip',
       label: isBn ? 'গেটওয়ে IP ফরম্যাট' : 'Gateway IP Format',
       status: ipOk ? 'pass' : 'fail',
       detail: ipOk
-        ? `${ipDraft.trim()} (সঠিক RFC1918 LAN ঠিকানা)`
+        ? `${currentIp} (সঠিক RFC1918 LAN ঠিকানা)`
         : isBn
-          ? 'সঠিক রাউটার IP দিন (যেমন 192.168.0.1)'
-          : 'Use a valid LAN IP (e.g. 192.168.0.1)',
+          ? 'সঠিক রাউটার IP দিন (যেমন 192.168.8.1)'
+          : 'Use a valid LAN IP (e.g. 192.168.8.1)',
     });
 
     // 2. Live Router Probe (with auto-discovery)
-    const probe = ipOk ? await probeRouter(ipDraft.trim()) : { ok: false, message: 'Invalid IP' };
-    if (probe.ok && 'ip' in probe && probe.ip && probe.ip !== ipDraft.trim()) {
-      setIpDraft(probe.ip);
+    const probe = ipOk ? await probeRouter(currentIp) : { ok: false, message: 'Invalid IP' };
+    if (probe.ok && 'ip' in probe && probe.ip && probe.ip !== currentIp) {
       onUpdateConnection({ gatewayIp: probe.ip });
     }
     items.push({
@@ -573,162 +476,77 @@ export function NetworkManagerView({
         </div>
       </ActionModal>
 
-      {/* Admin Password & Bridge Modal */}
+      {/* Admin Password Modal */}
       <ActionModal
         open={activeModal === 'password'}
-        title={isBn ? 'নেটওয়ার্ক ম্যানেজার পাসওয়ার্ড' : 'Network Manager Password'}
+        title={isBn ? 'অ্যাডমিন পাসওয়ার্ড পরিবর্তন' : 'Change Admin Password'}
         subtitle={state.connection.gatewayIp}
         onClose={() => setActiveModal('none')}
       >
-        <div className="mb-4 inline-flex w-full rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
-          <button
-            type="button"
-            onClick={() => setPasswordTab('change')}
-            className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-colors ${
-              passwordTab === 'change'
-                ? 'bg-white text-[#0b5c63] shadow-xs dark:bg-slate-900 dark:text-teal-300'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {isBn ? 'পাসওয়ার্ড পরিবর্তন' : 'Change Password'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setPasswordTab('bridge')}
-            className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-colors ${
-              passwordTab === 'bridge'
-                ? 'bg-white text-[#0b5c63] shadow-xs dark:bg-slate-900 dark:text-teal-300'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {isBn ? 'রাউটার IP ও লগইন' : 'Router IP & Login'}
-          </button>
-        </div>
-
-        {passwordTab === 'change' ? (
-          <form onSubmit={handleChangeAdminPassword} className="space-y-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-                {isBn ? 'বর্তমান পাসওয়ার্ড' : 'Current Password'}
-              </label>
-              <input
-                type="password"
-                value={currentPassInput}
-                onChange={(e) => setCurrentPassInput(e.target.value)}
-                placeholder={isBn ? 'ডিফল্ট: admin' : 'Default: admin'}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-                {isBn ? 'নতুন পাসওয়ার্ড' : 'New Password'}
-              </label>
-              <input
-                type="password"
-                required
-                value={newPassInput}
-                onChange={(e) => {
-                  setNewPassInput(e.target.value);
-                  setPassError('');
-                }}
-                placeholder={isBn ? 'কমপক্ষে ৪ অক্ষর' : 'At least 4 characters'}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-                {isBn ? 'নতুন পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm New Password'}
-              </label>
-              <input
-                type="password"
-                required
-                value={confirmPassInput}
-                onChange={(e) => {
-                  setConfirmPassInput(e.target.value);
-                  setPassError('');
-                }}
-                placeholder={isBn ? 'পুনরায় লিখুন' : 'Re-enter new password'}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </div>
-            {passError && (
-              <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{passError}</p>
-            )}
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setActiveModal('none')}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300"
-              >
-                {isBn ? 'বাতিল' : 'Cancel'}
-              </button>
-              <button
-                type="submit"
-                className="rounded-xl bg-[#0d7279] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0b5c63]"
-              >
-                {isBn ? 'পাসওয়ার্ড সেভ করুন' : 'Save Password'}
-              </button>
-            </div>
-          </form>
-        ) : (
-          <div className="space-y-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-                {isBn ? 'গেটওয়ে IP' : 'Gateway IP'}
-              </label>
-              <input
-                type="text"
-                value={ipDraft}
-                onChange={(e) => setIpDraft(e.target.value)}
-                placeholder="192.168.0.1"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-                  {isBn ? 'ইউজারনেম' : 'Username'}
-                </label>
-                <input
-                  type="text"
-                  value={userDraft}
-                  onChange={(e) => setUserDraft(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-                  {isBn ? 'পাসওয়ার্ড' : 'Password'}
-                </label>
-                <input
-                  type="password"
-                  value={passDraft}
-                  onChange={(e) => setPassDraft(e.target.value)}
-                  placeholder="admin"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                />
-              </div>
-            </div>
-            {state.connection.lastProbeMessage && (
-              <p className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600 dark:bg-slate-900 dark:text-slate-300">
-                {state.connection.lastProbeMessage}
-              </p>
-            )}
+        <form onSubmit={handleChangeAdminPassword} className="space-y-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
+              {isBn ? 'বর্তমান পাসওয়ার্ড' : 'Current Password'}
+            </label>
+            <input
+              type="password"
+              value={currentPassInput}
+              onChange={(e) => setCurrentPassInput(e.target.value)}
+              placeholder={isBn ? 'ডিফল্ট: admin' : 'Default: admin'}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
+              {isBn ? 'নতুন পাসওয়ার্ড' : 'New Password'}
+            </label>
+            <input
+              type="password"
+              required
+              value={newPassInput}
+              onChange={(e) => {
+                setNewPassInput(e.target.value);
+                setPassError('');
+              }}
+              placeholder={isBn ? 'কমপক্ষে ৪ অক্ষর' : 'At least 4 characters'}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
+              {isBn ? 'নতুন পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm New Password'}
+            </label>
+            <input
+              type="password"
+              required
+              value={confirmPassInput}
+              onChange={(e) => {
+                setConfirmPassInput(e.target.value);
+                setPassError('');
+              }}
+              placeholder={isBn ? 'পুনরায় লিখুন' : 'Re-enter new password'}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+          </div>
+          {passError && (
+            <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{passError}</p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              disabled={probing}
-              onClick={() => void handleSaveAdminAndTest()}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#0d7279] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0b5c63] disabled:opacity-60"
+              onClick={() => setActiveModal('none')}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300"
             >
-              {probing ? (
-                <RotateCw className="h-4 w-4 animate-spin" />
-              ) : (
-                <PlugZap className="h-4 w-4" />
-              )}
-              {isBn ? 'সেভ ও লগইন পরীক্ষা করুন' : 'Save & Test Login'}
+              {isBn ? 'বাতিল' : 'Cancel'}
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-[#0d7279] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0b5c63]"
+            >
+              {isBn ? 'পাসওয়ার্ড সেভ করুন' : 'Save Password'}
             </button>
           </div>
-        )}
+        </form>
       </ActionModal>
 
       {/* Diagnostics Results Modal */}
