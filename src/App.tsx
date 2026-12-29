@@ -989,6 +989,7 @@ export default function App() {
         <MatrixBackground theme={state.theme} />
         <RouterLoginGate
           gatewayIp={state.connection.gatewayIp}
+          defaultUsername={state.connection.adminUsername}
           detectedModel={state.deviceInfo.model}
           language={state.language}
           theme={state.theme}
@@ -999,7 +1000,7 @@ export default function App() {
           onToggleTheme={() =>
             setState((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))
           }
-          onAuthenticated={({ ip, model, protocol, firmware, password }) => {
+          onAuthenticated={({ ip, model, protocol, firmware, username, password }) => {
             try {
               sessionStorage.setItem('olax_session_auth', '1');
             } catch {
@@ -1015,6 +1016,7 @@ export default function App() {
               connection: {
                 ...prev.connection,
                 gatewayIp: ip,
+                adminUsername: username,
                 adminPassword: password,
                 mode: 'live',
                 lastProbeStatus: 'ok',

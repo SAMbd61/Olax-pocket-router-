@@ -7,6 +7,7 @@ import {
   Moon,
   RotateCw,
   Sun,
+  User,
   Wifi,
 } from 'lucide-react';
 import { Language, ThemeMode } from '../types';
@@ -14,6 +15,7 @@ import { loginRouter, probeRouter } from '../utils/routerApi';
 
 interface RouterLoginGateProps {
   gatewayIp: string;
+  defaultUsername?: string;
   detectedModel: string;
   language: Language;
   theme: ThemeMode;
@@ -25,12 +27,14 @@ interface RouterLoginGateProps {
     model?: string;
     protocol?: 'reqproc' | 'goform';
     firmware?: string;
+    username: string;
     password: string;
   }) => void;
 }
 
 export function RouterLoginGate({
   gatewayIp,
+  defaultUsername = 'admin',
   detectedModel,
   language,
   theme,
@@ -40,6 +44,7 @@ export function RouterLoginGate({
   onAuthenticated,
 }: RouterLoginGateProps) {
   const isBn = language === 'bn';
+  const [username, setUsername] = useState(defaultUsername || 'admin');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showIpEditor, setShowIpEditor] = useState(false);
@@ -57,6 +62,7 @@ export function RouterLoginGate({
     e.preventDefault();
     setError('');
 
+    const cleanUser = username.trim() || 'admin';
     const cleanPass = password.trim();
     if (!cleanPass) {
       setError(
@@ -103,7 +109,7 @@ export function RouterLoginGate({
       const activeIp = probe.ip || cleanIp;
       setIpDraft(activeIp);
 
-      const login = await loginRouter(activeIp, 'admin', cleanPass);
+      const login = await loginRouter(activeIp, cleanUser, cleanPass);
       if (!login.ok) {
         if (login.error === 'AUTH_FAILED') {
           setError(
@@ -127,6 +133,7 @@ export function RouterLoginGate({
         model: login.model || probe.model,
         protocol: login.protocol || probe.protocol,
         firmware: login.firmware || probe.firmware,
+        username: cleanUser,
         password: cleanPass,
       });
     } finally {
@@ -185,6 +192,32 @@ export function RouterLoginGate({
         </div>
 
         <div className="space-y-4">
+          <div className="relative">
+            <label
+              htmlFor="olax-admin-username"
+              className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              {isBn ? 'ইউজারনেম' : 'Username'}
+            </label>
+            <div className="flex items-center gap-2 rounded-2xl border border-white/65 bg-white/30 px-3 py-2.5 backdrop-blur-[2px] focus-within:border-indigo-500 dark:border-white/20 dark:bg-slate-950/30">
+              <input
+                id="olax-admin-username"
+                type="text"
+                value={username}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (error) setError('');
+                }}
+                autoComplete="username"
+                placeholder={isBn ? 'যেমন: admin' : 'e.g. admin'}
+                className="w-full bg-transparent px-1 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-500 focus:outline-none dark:text-white dark:placeholder:text-slate-400"
+              />
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/45 text-indigo-700 dark:bg-white/10 dark:text-cyan-300">
+                <User className="h-4 w-4" />
+              </span>
+            </div>
+          </div>
+
           <div className="relative">
             <label
               htmlFor="olax-admin-password"
