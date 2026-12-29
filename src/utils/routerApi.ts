@@ -15,6 +15,7 @@ export interface ProbeResponse {
   data?: Record<string, string>;
   error?: string;
   message?: string;
+  detail?: string;
 }
 
 export interface LoginResponse {

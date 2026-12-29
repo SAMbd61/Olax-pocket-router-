@@ -25,6 +25,7 @@ interface HomeHubViewProps {
   onNavigate: (tab: NavTab) => void;
   onToggleData: (next: boolean) => void;
   onToggleReverseCharging: (next: boolean) => void;
+  onConnectLive?: () => void;
 }
 
 export function HomeHubView({
@@ -32,6 +33,7 @@ export function HomeHubView({
   onNavigate,
   onToggleData,
   onToggleReverseCharging,
+  onConnectLive,
 }: HomeHubViewProps) {
   const isBn = state.language === 'bn';
   const [imgFailed, setImgFailed] = useState(false);
@@ -182,9 +184,20 @@ export function HomeHubView({
         <div className="grid grid-cols-1 items-stretch md:grid-cols-12">
           <div className="flex flex-col justify-between gap-5 p-6 md:col-span-7 md:p-7">
             <div>
-              <p className="text-xs font-medium text-teal-100/90">
-                {state.networkType} · {state.connection.mode === 'live' ? (isBn ? 'লাইভ সংযোগ' : 'Live LAN') : (isBn ? 'ডেমো মোড' : 'Demo Mode')} · {state.connection.gatewayIp}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs font-medium text-teal-100/90">
+                  {state.networkType} · {state.connection.mode === 'live' ? (isBn ? 'লাইভ সংযোগ' : 'Live LAN') : (isBn ? 'ডেমো মোড' : 'Demo Mode')} · {state.connection.gatewayIp}
+                </p>
+                {state.connection.mode !== 'live' && onConnectLive && (
+                  <button
+                    type="button"
+                    onClick={onConnectLive}
+                    className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-semibold text-white transition-colors hover:bg-white/30"
+                  >
+                    {isBn ? 'লাইভ সংযোগ করুন' : 'Connect Live'}
+                  </button>
+                )}
+              </div>
               <h2 className="mt-1.5 text-balance font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
                 {state.mobileDataEnabled
                   ? isBn
@@ -195,9 +208,13 @@ export function HomeHubView({
                     : 'Mobile Data is Paused'}
               </h2>
               <p className="mt-1.5 text-sm text-teal-50/90">
-                {isBn
-                  ? `বাকি ডেটা ${(Math.max(0, state.dataPlan.monthlyLimitGb - state.dataPlan.monthUsedGb)).toFixed(1)} GB · ${activeDevicesCount}টি ডিভাইস সক্রিয়`
-                  : `${(Math.max(0, state.dataPlan.monthlyLimitGb - state.dataPlan.monthUsedGb)).toFixed(1)} GB remaining · ${activeDevicesCount} active devices`}
+                {state.dataPlan.monthUsedGb > state.dataPlan.monthlyLimitGb
+                  ? isBn
+                    ? `মোট ব্যবহৃত ${state.dataPlan.monthUsedGb.toFixed(1)} GB · ${activeDevicesCount}টি ডিভাইস সক্রিয়`
+                    : `${state.dataPlan.monthUsedGb.toFixed(1)} GB used · ${activeDevicesCount} active devices`
+                  : isBn
+                    ? `বাকি ডেটা ${(Math.max(0, state.dataPlan.monthlyLimitGb - state.dataPlan.monthUsedGb)).toFixed(1)} GB · ${activeDevicesCount}টি ডিভাইস সক্রিয়`
+                    : `${(Math.max(0, state.dataPlan.monthlyLimitGb - state.dataPlan.monthUsedGb)).toFixed(1)} GB remaining · ${activeDevicesCount} active devices`}
               </p>
             </div>
 

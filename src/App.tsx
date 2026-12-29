@@ -294,28 +294,64 @@ export default function App() {
   }, [rebooting, state.connection.mode, state.connection.gatewayIp]);
 
   // Auto-detect real Olax M100 when running locally (e.g. Termux / PC on router Wi-Fi)
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const probe = await probeRouter(state.connection.gatewayIp);
-      if (cancelled || !probe.ok) return;
+  const connectLiveNow = async (showFeedback: boolean) => {
+    const targetIp = state.connection.gatewayIp;
+    const probe = await probeRouter(targetIp);
+    if (!probe.ok) {
+      const reason = probe.detail || probe.error || 'UNREACHABLE';
       setState((prev) => ({
         ...prev,
         connection: {
           ...prev.connection,
-          mode: 'live',
-          lastProbeStatus: 'ok',
-          lastProbeMessage:
-            prev.language === 'bn'
-              ? `${probe.ip ?? prev.connection.gatewayIp} রাউটার সরাসরি সংযুক্ত (${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''})।`
-              : `Connected directly to ${probe.ip ?? prev.connection.gatewayIp} (${probe.protocol ?? 'reqproc'}).`,
+          lastProbeStatus: 'error',
+          lastProbeMessage: isBn
+            ? `${targetIp} রাউটারে পৌঁছানো যায়নি (${reason})`
+            : `Cannot reach ${targetIp} (${reason})`,
         },
       }));
-      await syncFromLiveRouter(probe.ip ?? state.connection.gatewayIp);
-    })();
-    return () => {
-      cancelled = true;
-    };
+      if (showFeedback) {
+        notify(
+          isBn
+            ? `রাউটার সংযোগ ব্যর্থ: ${reason}`
+            : `Router connect failed: ${reason}`
+        );
+      }
+      return;
+    }
+
+    const activeIp = probe.ip ?? targetIp;
+    setState((prev) => ({
+      ...prev,
+      connection: {
+        ...prev.connection,
+        mode: 'live',
+        lastProbeStatus: 'ok',
+        lastProbeMessage:
+          prev.language === 'bn'
+            ? `${activeIp} রাউটার সরাসরি সংযুক্ত (${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''})।`
+            : `Connected directly to ${activeIp} (${probe.protocol ?? 'reqproc'}).`,
+      },
+    }));
+    const synced = await syncFromLiveRouter(activeIp);
+    if (showFeedback) {
+      notify(
+        synced
+          ? isBn
+            ? 'আসল Olax M100-এর লাইভ তথ্য সিঙ্ক হয়েছে!'
+            : 'Synced live Olax M100 data!'
+          : isBn
+            ? 'রাউটার পাওয়া গেছে, কিন্তু ডাটা সিঙ্ক হতে পারেনি।'
+            : 'Router found, sync failed.'
+      );
+    }
+  };
+
+  useEffect(() => {
+    const isLocalHost =
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+    if (!isLocalHost) return;
+    void connectLiveNow(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -801,6 +837,7 @@ export default function App() {
             state={state}
             onNavigate={setActiveTab}
             onToggleData={handleToggleData}
+            onConnectLive={() => void connectLiveNow(true)}
             onToggleReverseCharging={(next) => {
               setState((prev) => ({
                 ...prev,

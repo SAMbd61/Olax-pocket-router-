@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import crypto from 'crypto';
+import http from 'http';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,15 +19,10 @@ app.use(express.json({ limit: '150kb' }));
 const routerCookies = new Map<string, string>();
 const routerProtocol = new Map<string, 'reqproc' | 'goform'>();
 
-function saveSetCookies(ip: string, response: Response): void {
-  const getSetCookie = (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
-  const rawList: string[] = typeof getSetCookie === 'function'
-    ? getSetCookie.call(response.headers)
-    : (() => {
-        const single = response.headers.get('set-cookie');
-        return single ? [single] : [];
-      })();
-  if (rawList.length === 0) return;
+function saveSetCookiesFromNode(ip: string, rawList: string[] | string | undefined): void {
+  if (!rawList) return;
+  const list = Array.isArray(rawList) ? rawList : [rawList];
+  if (list.length === 0) return;
 
   const existing = routerCookies.get(ip) ?? '';
   const jar = new Map<string, string>();
@@ -35,7 +31,7 @@ function saveSetCookies(ip: string, response: Response): void {
     const eq = trimmed.indexOf('=');
     if (eq > 0) jar.set(trimmed.slice(0, eq), trimmed.slice(eq + 1));
   }
-  for (const header of rawList) {
+  for (const header of list) {
     const firstPart = header.split(';')[0]?.trim() ?? '';
     const eq = firstPart.indexOf('=');
     if (eq > 0) jar.set(firstPart.slice(0, eq), firstPart.slice(eq + 1));
@@ -46,19 +42,88 @@ function saveSetCookies(ip: string, response: Response): void {
   if (merged) routerCookies.set(ip, merged);
 }
 
-function buildRouterHeaders(ip: string, isPost = false): Record<string, string> {
+function buildRouterHeaders(ip: string, isPost = false, contentLength = 0): Record<string, string> {
   const headers: Record<string, string> = {
+    Host: ip,
     Referer: `http://${ip}/index.html`,
     'X-Requested-With': 'XMLHttpRequest',
     Accept: 'application/json, text/javascript, */*; q=0.01',
+    Connection: 'close',
   };
   if (isPost) {
     headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+    headers['Content-Length'] = String(contentLength);
     headers.Origin = `http://${ip}`;
   }
   const cookie = routerCookies.get(ip);
   if (cookie) headers.Cookie = cookie;
   return headers;
+}
+
+/**
+ * Raw HTTP helper using Node's http.request with insecureHTTPParser and Connection: close.
+ * Embedded GoAhead / Demo-Webs routers (like Olax M100) often return non-strict headers
+ * or drop keep-alive / chunked requests that Node's strict undici fetch() rejects.
+ */
+function rawRouterHttpRequest(
+  ip: string,
+  method: 'GET' | 'POST',
+  requestPath: string,
+  bodyStr: string | undefined,
+  timeoutMs: number
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (val: { status: number; text: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    };
+
+    const payload = bodyStr ?? '';
+    const byteLen = Buffer.byteLength(payload, 'utf8');
+    const req = http.request(
+      {
+        hostname: ip,
+        port: 80,
+        path: requestPath,
+        method,
+        agent: false,
+        insecureHTTPParser: true,
+        headers: buildRouterHeaders(ip, method === 'POST', byteLen),
+      },
+      (res) => {
+        saveSetCookiesFromNode(ip, res.headers['set-cookie']);
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          finishResolve({ status: res.statusCode ?? 0, text });
+        });
+        res.on('error', (err) => finishReject(err));
+      }
+    );
+
+    const timer = setTimeout(() => {
+      const err = new Error(`TIMEOUT_${timeoutMs}MS`);
+      req.destroy(err);
+      finishReject(err);
+    }, timeoutMs);
+
+    req.on('error', (err) => finishReject(err));
+
+    if (method === 'POST' && payload) {
+      req.write(payload);
+    }
+    req.end();
+  });
 }
 
 /**
@@ -235,27 +300,27 @@ async function fetchRouterGetPath(
   const qs = multiData
     ? `isTest=false&cmd=${encodeURIComponent(cmd)}&multi_data=1`
     : `isTest=false&cmd=${encodeURIComponent(cmd)}`;
-  const url = `http://${ip}${endpointPath}?${qs}`;
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: buildRouterHeaders(ip, false),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  saveSetCookies(ip, response);
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+  const { status, text } = await rawRouterHttpRequest(
+    ip,
+    'GET',
+    `${endpointPath}?${qs}`,
+    undefined,
+    timeoutMs
+  );
+  if (status < 200 || status >= 300) {
+    throw new Error(`HTTP ${status} (${endpointPath})`);
   }
-  const text = await response.text();
-  if (text.trim().startsWith('<')) {
-    throw new Error(`HTML_RESPONSE (${endpointPath})`);
+  const cleaned = text.replace(/^\uFEFF/, '').trim();
+  if (!cleaned || cleaned.startsWith('<')) {
+    throw new Error(`HTML_OR_EMPTY (${endpointPath})`);
   }
-  return JSON.parse(text) as Record<string, unknown>;
+  return JSON.parse(cleaned) as Record<string, unknown>;
 }
 
 async function fetchRouterGet(
   ip: string,
   cmd: string,
-  timeoutMs = 3000,
+  timeoutMs = 5000,
   multiData = true
 ): Promise<Record<string, unknown>> {
   const preferred = routerProtocol.get(ip);
@@ -278,6 +343,10 @@ async function fetchRouterGet(
       return json;
     } catch (err) {
       lastErr = err;
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('TIMEOUT') || msg.includes('ECONNREFUSED') || msg.includes('EHOSTUNREACH') || msg.includes('ENETUNREACH')) {
+        break;
+      }
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Router GET failed');
@@ -296,23 +365,23 @@ async function postRouterSetPath(
   for (const [k, v] of Object.entries(params)) {
     body.set(k, String(v));
   }
-  const response = await fetch(`http://${ip}${endpointPath}`, {
-    method: 'POST',
-    headers: buildRouterHeaders(ip, true),
-    body: body.toString(),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  saveSetCookies(ip, response);
-  const text = await response.text();
-  if (response.status === 404 || (text.trim().startsWith('<') && !response.ok)) {
-    throw new Error(`HTTP ${response.status} on ${endpointPath}`);
+  const { status, text } = await rawRouterHttpRequest(
+    ip,
+    'POST',
+    endpointPath,
+    body.toString(),
+    timeoutMs
+  );
+  const cleaned = text.replace(/^\uFEFF/, '').trim();
+  if (status === 404 || (cleaned.startsWith('<') && (status < 200 || status >= 300))) {
+    throw new Error(`HTTP ${status} on ${endpointPath}`);
   }
   try {
-    return { status: response.status, data: JSON.parse(text) as Record<string, unknown> };
+    return { status, data: JSON.parse(cleaned) as Record<string, unknown> };
   } catch {
     return {
-      status: response.status,
-      data: { result: response.ok ? 'success' : 'failure', raw: text.slice(0, 120) },
+      status,
+      data: { result: status >= 200 && status < 300 ? 'success' : 'failure', raw: cleaned.slice(0, 120) },
     };
   }
 }
@@ -343,6 +412,10 @@ async function postRouterSet(
       return res.data;
     } catch (err) {
       lastErr = err;
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('TIMEOUT') || msg.includes('ECONNREFUSED') || msg.includes('EHOSTUNREACH') || msg.includes('ENETUNREACH')) {
+        break;
+      }
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Router POST failed');
@@ -364,7 +437,7 @@ app.post('/api/router/probe', async (req, res) => {
     const data = await fetchRouterGet(
       cleanIp,
       'network_type,network_provider,signalbar,battery_value,battery_pers,ppp_status,loginfo,wa_inner_version,cr_version,sta_count,SSID1',
-      2500
+      5000
     );
     res.json({
       ok: true,
@@ -374,12 +447,13 @@ app.post('/api/router/probe', async (req, res) => {
       data,
     });
   } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Network error';
     res.status(502).json({
       ok: false,
       error: 'UNREACHABLE',
       message:
         'এই ক্লাউড সার্ভার থেকে আপনার লোকাল রাউটার (192.168.x.x) সরাসরি অ্যাক্সেস করা যায় না। Olax M100 Wi-Fi-এ যুক্ত পিসি/ফোনে অ্যাপটি লোকালে (`npm run dev`) চালালে সব লাইভ সেটিংস সরাসরি কাজ করবে।',
-      detail: err instanceof Error ? err.message : 'Network error',
+      detail,
     });
   }
 });
@@ -478,10 +552,11 @@ app.post('/api/router/sync', async (req, res) => {
   }
   const cleanIp = ip.trim();
   try {
-    const [data, stationPayload] = await Promise.all([
-      fetchRouterGet(cleanIp, FULL_SYNC_CMDS, 3500),
-      fetchRouterGet(cleanIp, 'station_list', 3000, false).catch(() => ({})),
-    ]);
+    // Run sequentially: embedded Demo-Webs (GoAhead) can drop concurrent sockets
+    const data = await fetchRouterGet(cleanIp, FULL_SYNC_CMDS, 5500);
+    const stationPayload = await fetchRouterGet(cleanIp, 'station_list', 4000, false).catch(
+      () => ({})
+    );
     const rawStations = (stationPayload as Record<string, unknown>).station_list;
     const stations = Array.isArray(rawStations) ? rawStations : undefined;
     res.json({
@@ -491,10 +566,11 @@ app.post('/api/router/sync', async (req, res) => {
       stations,
     });
   } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Network error';
     res.status(502).json({
       ok: false,
       error: 'UNREACHABLE',
-      detail: err instanceof Error ? err.message : 'Network error',
+      detail,
     });
   }
 });
