@@ -114,6 +114,15 @@ interface UsageBarChartProps {
 }
 
 export function UsageBarChart({ points, lang }: UsageBarChartProps) {
+  if (points.length === 0) {
+    return (
+      <div className="flex h-44 items-center justify-center rounded-xl border border-dashed border-slate-200 px-4 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
+        {lang === 'bn'
+          ? 'রাউটার থেকে দৈনিক ডেটা ইতিহাস এখনো পাওয়া যায়নি।'
+          : 'No daily usage history from the router yet.'}
+      </div>
+    );
+  }
   const maxTotal = Math.max(1, ...points.map((p) => p.downloadGb + p.uploadGb));
 
   return (

@@ -149,14 +149,14 @@ export function WifiView({
 
         <TealActionRow
           title={isBn ? 'ওয়াই-ফাই নাম (SSID)' : 'Wi-Fi Name'}
-          valueLabel={currentSaved.ssid}
+          valueLabel={currentSaved.ssid || '—'}
           icon={<Wifi className="h-6 w-6" />}
           onClick={() => handleOpenPanel('ssid')}
         />
 
         <TealActionRow
           title={isBn ? 'Wi-Fi পাসওয়ার্ড পরিবর্তন' : 'Edit Wi-Fi Password'}
-          valueLabel={state.showWifiPassword ? currentSaved.password : '••••••••'}
+          valueLabel={state.showWifiPassword ? (currentSaved.password || '—') : '••••••••'}
           icon={<Lock className="h-6 w-6" />}
           onClick={() => handleOpenPanel('password')}
         />
@@ -181,7 +181,7 @@ export function WifiView({
         <TealActionRow
           title={isBn ? '4G সিম নম্বর দেখুন / পরিবর্তন' : 'Show/Edit 4G Number'}
           subtitle={isBn ? 'নম্বর এডিট করতে ট্যাপ করুন' : 'Tap to reveal or edit SIM number'}
-          valueLabel={state.showSimNumber ? state.simPhoneNumber : '•••••••••••'}
+          valueLabel={state.showSimNumber ? (state.simPhoneNumber || '—') : '•••••••••••'}
           icon={<Smartphone className="h-6 w-6" />}
           onClick={() => handleOpenPanel('sim')}
         />

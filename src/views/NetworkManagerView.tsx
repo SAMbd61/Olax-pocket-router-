@@ -186,8 +186,8 @@ export function NetworkManagerView({
       });
       onNotify(
         isBn
-          ? 'ক্লাউড সার্ভার থেকে লোকাল রাউটার পাওয়া যায়নি (ডেমো মোড সচল)'
-          : 'Router unreachable from cloud server (Demo Mode active)'
+          ? 'লোকাল রাউটারে পৌঁছানো যায়নি। Olax M100 Wi-Fi সংযোগ ও গেটওয়ে IP যাচাই করুন।'
+          : 'Router unreachable. Verify Olax M100 Wi-Fi connection and gateway IP.'
       );
       return;
     }
@@ -649,30 +649,6 @@ export function NetworkManagerView({
           </form>
         ) : (
           <div className="space-y-3">
-            <div className="inline-flex w-full rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
-              <button
-                type="button"
-                onClick={() => onUpdateConnection({ mode: 'demo' })}
-                className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${
-                  state.connection.mode === 'demo'
-                    ? 'bg-[#0d7279] text-white'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                {isBn ? 'ডেমো মোড' : 'Demo Mode'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onUpdateConnection({ mode: 'live' })}
-                className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${
-                  state.connection.mode === 'live'
-                    ? 'bg-[#0d7279] text-white'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                {isBn ? 'লাইভ রাউটার' : 'Live Router'}
-              </button>
-            </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
                 {isBn ? 'গেটওয়ে IP' : 'Gateway IP'}

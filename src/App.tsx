@@ -21,7 +21,6 @@ import {
 import {
   BD_CARRIER_PRESETS,
   INITIAL_ROUTER_STATE,
-  simulateUssdResponse,
 } from './data/presets';
 import {
   probeRouter,
@@ -43,15 +42,32 @@ import { ToolsView } from './views/ToolsView';
 import { NetworkView } from './views/NetworkView';
 import { DevicesView } from './views/DevicesView';
 import { DataView } from './views/DataView';
+import { MatrixBackground } from './components/MatrixBackground';
 
-const STORAGE_KEY = 'olax_m100_controller_state_v2';
+const STORAGE_KEY = 'olax_m100_controller_state_v3';
 const SPEED_CYCLE: GlobalSpeedLimit[] = ['full', '20', '10', '5'];
 const MAC_CYCLE: MacFilterMode[] = ['off', 'blacklist', 'whitelist'];
 
 function loadInitialState(): RouterState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return INITIAL_ROUTER_STATE;
+    if (!raw) {
+      // Carry over only non-demo user preferences (gateway IP, language, theme) from v2 if present
+      const legacyRaw = localStorage.getItem('olax_m100_controller_state_v2');
+      if (legacyRaw) {
+        const legacy = JSON.parse(legacyRaw) as Partial<RouterState>;
+        return {
+          ...INITIAL_ROUTER_STATE,
+          language: legacy.language === 'en' ? 'en' : 'bn',
+          theme: legacy.theme === 'dark' ? 'dark' : 'light',
+          connection: {
+            ...INITIAL_ROUTER_STATE.connection,
+            gatewayIp: legacy.connection?.gatewayIp || INITIAL_ROUTER_STATE.connection.gatewayIp,
+          },
+        };
+      }
+      return INITIAL_ROUTER_STATE;
+    }
     const parsed = JSON.parse(raw) as Partial<RouterState>;
     return {
       ...INITIAL_ROUTER_STATE,
@@ -59,6 +75,7 @@ function loadInitialState(): RouterState {
       connection: {
         ...INITIAL_ROUTER_STATE.connection,
         ...(parsed.connection ?? {}),
+        mode: 'live',
       },
       signal: {
         ...INITIAL_ROUTER_STATE.signal,
@@ -171,6 +188,26 @@ function mapRouterCoverage(cov?: string): RouterState['battery']['wifiPowerMode'
   return null;
 }
 
+function decodeRouterPassword(plain?: string, encoded?: string): string | null {
+  const cleanPlain = (plain ?? '').trim();
+  if (cleanPlain && !/^\*+$/.test(cleanPlain)) {
+    return cleanPlain;
+  }
+  const cleanEncoded = (encoded ?? '').trim();
+  if (cleanEncoded) {
+    try {
+      const binary = atob(cleanEncoded);
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+      const decoded = new TextDecoder().decode(bytes).trim();
+      if (decoded) return decoded;
+    } catch {
+      // Fallback if router stored value unencoded
+      if (cleanEncoded.length >= 8) return cleanEncoded;
+    }
+  }
+  return null;
+}
+
 function inferDeviceType(name: string): RouterState['devices'][number]['deviceType'] {
   const lower = name.toLowerCase();
   if (lower.includes('mac') || lower.includes('pc') || lower.includes('laptop') || lower.includes('desktop') || lower.includes('win')) return 'laptop';
@@ -240,59 +277,15 @@ export default function App() {
     document.documentElement.lang = state.language;
   }, [state.theme, state.language]);
 
-  // Subtle demo speed/uptime ticker in demo mode; real 5s polling in live mode
+  // Real 5s live polling from Olax M100 router
   useEffect(() => {
     if (rebooting) return;
-    if (state.connection.mode === 'live') {
-      const liveTimer = window.setInterval(() => {
-        void syncFromLiveRouter();
-      }, 5000);
-      return () => window.clearInterval(liveTimer);
-    }
-    const timer = window.setInterval(() => {
-      setState((prev) => {
-        if (!prev.mobileDataEnabled) {
-          return { ...prev, uptimeSeconds: prev.uptimeSeconds + 3 };
-        }
-        if (
-          prev.dataPlan.autoDisconnectOnLimit &&
-          prev.dataPlan.monthUsedGb >= prev.dataPlan.monthlyLimitGb
-        ) {
-          return {
-            ...prev,
-            mobileDataEnabled: false,
-            speed: { ...prev.speed, downMbps: 0, upMbps: 0 },
-            uptimeSeconds: prev.uptimeSeconds + 3,
-          };
-        }
-        const cap =
-          prev.globalSpeedLimit === 'full' ? 80 : Number(prev.globalSpeedLimit);
-        const nextDown = Number(
-          Math.max(5.2, Math.min(cap, prev.speed.downMbps + (Math.random() - 0.48) * 4.5)).toFixed(1)
-        );
-        const nextUp = Number(
-          Math.max(2.0, Math.min(cap * 0.45, prev.speed.upMbps + (Math.random() - 0.48) * 1.6)).toFixed(1)
-        );
-        const nextPing = Math.max(
-          18,
-          Math.min(68, Math.round(prev.speed.pingMs + (Math.random() - 0.5) * 6))
-        );
-        return {
-          ...prev,
-          uptimeSeconds: prev.uptimeSeconds + 3,
-          speed: {
-            downMbps: nextDown,
-            upMbps: nextUp,
-            pingMs: nextPing,
-            historyDown: [...prev.speed.historyDown.slice(1), nextDown],
-            historyUp: [...prev.speed.historyUp.slice(1), nextUp],
-          },
-        };
-      });
-    }, 3000);
-    return () => window.clearInterval(timer);
+    const liveTimer = window.setInterval(() => {
+      void syncFromLiveRouter();
+    }, 5000);
+    return () => window.clearInterval(liveTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rebooting, state.connection.mode, state.connection.gatewayIp]);
+  }, [rebooting, state.connection.gatewayIp]);
 
   // Auto-detect real Olax M100 when running locally (e.g. Termux / PC on router Wi-Fi)
   const connectLiveNow = async (showFeedback: boolean) => {
@@ -446,6 +439,9 @@ export default function App() {
               : prev.networkMode;
 
       const withinWifiGrace = Date.now() - lastWifiSaveAtRef.current < 12000;
+      const livePass24 = decodeRouterPassword(d.WPAPSK1 || d.passphrase || d.passPhrase, d.WPAPSK1_encode);
+      const livePass58 = decodeRouterPassword(d.m_WPAPSK1, d.m_WPAPSK1_encode);
+      const mappedAuth58 = mapRouterAuthMode(d.m_AuthMode);
 
       return {
         ...prev,
@@ -505,6 +501,7 @@ export default function App() {
               '2.4ghz': {
                 ...prev.wifi['2.4ghz'],
                 ssid: d.SSID1 || prev.wifi['2.4ghz'].ssid,
+                password: livePass24 ?? prev.wifi['2.4ghz'].password,
                 hidden: d.HideSSID ? d.HideSSID === '1' : prev.wifi['2.4ghz'].hidden,
                 security: mappedAuth ?? prev.wifi['2.4ghz'].security,
                 maxUsers: Number(d.MAX_Access_num) || prev.wifi['2.4ghz'].maxUsers,
@@ -512,6 +509,14 @@ export default function App() {
                   d.Channel === '0'
                     ? 'auto'
                     : d.Channel || prev.wifi['2.4ghz'].channel,
+              },
+              '5.8ghz': {
+                ...prev.wifi['5.8ghz'],
+                ssid: d.m_SSID || prev.wifi['5.8ghz'].ssid,
+                password: livePass58 ?? prev.wifi['5.8ghz'].password,
+                hidden: d.m_HideSSID ? d.m_HideSSID === '1' : prev.wifi['5.8ghz'].hidden,
+                security: mappedAuth58 ?? prev.wifi['5.8ghz'].security,
+                maxUsers: Number(d.m_MAX_Access_num) || prev.wifi['5.8ghz'].maxUsers,
               },
             },
         devices: liveStations
@@ -549,29 +554,16 @@ export default function App() {
   };
 
   const handleRefreshSignal = async () => {
-    if (state.connection.mode === 'live') {
-      const ok = await syncFromLiveRouter();
-      if (ok) {
-        notify(isBn ? 'লাইভ রাউটার থেকে তথ্য সিঙ্ক হয়েছে!' : 'Synced live data from router!');
-        return;
-      }
+    const ok = await syncFromLiveRouter();
+    if (ok) {
+      notify(isBn ? 'লাইভ রাউটার থেকে তথ্য সিঙ্ক হয়েছে!' : 'Synced live data from router!');
+    } else {
+      notify(
+        isBn
+          ? 'রাউটারে পৌঁছানো যায়নি। Olax M100 Wi-Fi সংযোগ যাচাই করুন।'
+          : 'Could not reach router. Check Olax M100 Wi-Fi connection.'
+      );
     }
-    setState((prev) => {
-      const rsrp = Math.max(
-        -108,
-        Math.min(-68, prev.signal.rsrp + Math.round((Math.random() - 0.5) * 6))
-      );
-      const sinr = Math.max(
-        4,
-        Math.min(28, prev.signal.sinr + Math.round((Math.random() - 0.5) * 4))
-      );
-      const bars = rsrp >= -78 ? 5 : rsrp >= -88 ? 4 : rsrp >= -96 ? 3 : rsrp >= -104 ? 2 : 1;
-      return {
-        ...prev,
-        signal: { ...prev.signal, rsrp, sinr, bars },
-      };
-    });
-    notify(isBn ? 'রাউটার তথ্য রিফ্রেশ হয়েছে' : 'Router status refreshed');
   };
 
   const handleReboot = () => {
@@ -604,16 +596,38 @@ export default function App() {
     notify(isBn ? 'ফ্যাক্টরি রিসেট সম্পন্ন হয়েছে' : 'Factory reset complete');
   };
 
+  const handlePowerOff = () => {
+    void (async () => {
+      let res = await forwardIfLive('SHUTDOWN_DEVICE', {}, true);
+      if (!res.ok && res.error === 'ROUTER_REJECTED') {
+        res = await forwardIfLive('POWER_OFF', {}, true);
+      }
+      if (res.ok) {
+        notify(
+          isBn
+            ? 'রাউটারে Power off কমান্ড পাঠানো হয়েছে।'
+            : 'Power off command sent to router.'
+        );
+      } else {
+        const rawCode =
+          res.data?.result !== undefined
+            ? String(res.data.result)
+            : res.detail || res.error || 'error';
+        notify(
+          isBn
+            ? `রাউটার Power off কমান্ড গ্রহণ করেনি (${rawCode})। প্রয়োজনে অ্যাডমিন লগইন বা ফিজিক্যাল বাটন ব্যবহার করুন।`
+            : `Router did not accept Power off (${rawCode}). Check admin login or use the physical button.`
+        );
+      }
+    })();
+  };
+
   const handleSaveWifiBand = (band: WifiBandKey, next: WifiBandConfig) => {
-    if (state.connection.mode !== 'live') {
-      setState((prev) => ({
-        ...prev,
-        wifi: { ...prev.wifi, [band]: next },
-      }));
+    if (next.password.length < 8) {
       notify(
         isBn
-          ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi সেভ হয়েছে (ডেমো মোড)`
-          : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved (Demo Mode)`
+          ? 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে। আসল Wi-Fi পাসওয়ার্ড লিখে তারপর সেভ করুন।'
+          : 'Password must be at least 8 characters before saving to the live router.'
       );
       return;
     }
@@ -841,8 +855,9 @@ export default function App() {
   };
 
   return (
-    <div className="olax-canvas min-h-screen text-slate-900 dark:text-slate-100">
-      {/* Rounded Deep-Teal Top Header matching all 5 screenshots */}
+    <div className="olax-canvas relative min-h-screen text-slate-900 dark:text-slate-100">
+      <MatrixBackground theme={state.theme} />
+      {/* Rounded RGB Top Header */}
       <header className="olax-teal-header sticky top-0 z-30 rounded-b-[26px] text-white shadow-md">
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -856,8 +871,8 @@ export default function App() {
                 <ChevronLeft className="h-5 w-5" />
               </button>
             ) : (
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
-                <Wifi className="h-5 w-5" />
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/20 text-white ring-1 ring-white/25">
+                <Wifi className="olax-anim-pop-tilt h-5 w-5" />
               </div>
             )}
             <h1 className="truncate font-display text-lg font-bold tracking-tight text-white sm:text-xl">
@@ -899,23 +914,23 @@ export default function App() {
 
       {/* Optional compact shortcut bar toggled in Tools */}
       {state.statusBarShortcuts && (
-        <div className="mx-auto mt-3 max-w-5xl px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#0d7279]/20 bg-white/90 px-4 py-2 text-xs shadow-xs dark:border-teal-500/20 dark:bg-[#0f1f24]">
-            <span className="font-mono tabular-nums text-[#0b5c63] dark:text-teal-300">
-              {state.battery.percent}% · {state.activeBands.join('+')} · ↓{state.speed.downMbps.toFixed(1)} Mbps
+        <div className="relative z-10 mx-auto mt-3 max-w-5xl px-4 sm:px-6">
+          <div className="olax-rgb-surface flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2 text-xs">
+            <span className="font-mono tabular-nums text-indigo-800 dark:text-cyan-300">
+              {state.battery.percent}% · {state.activeBands.length > 0 ? state.activeBands.join('+') : '—'} · ↓{state.speed.downMbps.toFixed(1)} Mbps
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => handleToggleData(!state.mobileDataEnabled)}
-                className="rounded-full bg-[#0d7279] px-3 py-1 font-semibold text-white"
+                className="olax-rgb-btn rounded-full px-3 py-1 font-semibold text-white transition-transform hover:scale-105"
               >
                 {state.mobileDataEnabled ? (isBn ? 'ডেটা বন্ধ' : 'Data Off') : (isBn ? 'ডেটা চালু' : 'Data On')}
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('tools')}
-                className="rounded-full border border-[#0d7279]/30 px-3 py-1 font-semibold text-[#0b5c63] dark:text-teal-300"
+                className="rounded-full border border-indigo-300 px-3 py-1 font-semibold text-indigo-700 dark:border-violet-500/40 dark:text-violet-300"
               >
                 {isBn ? 'স্পিড টেস্ট' : 'Speed Test'}
               </button>
@@ -925,13 +940,23 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-5xl px-4 pb-12 pt-5 sm:px-6 sm:pt-6">
+      <main className="relative z-10 mx-auto max-w-5xl px-4 pb-12 pt-5 sm:px-6 sm:pt-6">
         {activeTab === 'home' && (
           <HomeHubView
             state={state}
             onNavigate={setActiveTab}
             onToggleData={handleToggleData}
             onConnectLive={() => void connectLiveNow(true)}
+            onReboot={handleReboot}
+            onFactoryReset={handleFactoryReset}
+            onPowerOff={handlePowerOff}
+            onSaveSpeedTest={(record: SpeedTestRecord) =>
+              setState((p) => ({
+                ...p,
+                speedTestHistory: [record, ...p.speedTestHistory].slice(0, 6),
+              }))
+            }
+            onNotify={notify}
             onToggleReverseCharging={(next) => {
               setState((prev) => ({
                 ...prev,
@@ -1094,13 +1119,10 @@ export default function App() {
                 USSD_operator: 'ussd_send',
                 USSD_send_number: code,
               });
-              notify(isBn ? `USSD ${code} পাঠানো হয়েছে` : `USSD ${code} sent`);
-              return simulateUssdResponse(
-                code,
-                state.carrier,
-                state.dataPlan.monthUsedGb,
-                state.dataPlan.monthlyLimitGb
-              );
+              notify(isBn ? `USSD ${code} রাউটারে পাঠানো হয়েছে` : `USSD ${code} sent to router`);
+              return isBn
+                ? `${code} কোডটি লাইভ রাউটারে পাঠানো হয়েছে। অপারেটরের উত্তর রাউটারের SMS/USSD প্যানেলে আসবে।`
+                : `Sent ${code} to the live router. Carrier response will arrive from the router.`;
             }}
           />
         )}
@@ -1304,12 +1326,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Clean Toast Feedback */}
+      {/* Clean RGB Toast Feedback */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[#094f55] px-5 py-2.5 text-center text-sm font-medium leading-snug text-white shadow-lg dark:bg-teal-400 dark:text-[#081215]"
+          className="olax-teal-card fixed bottom-5 left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl px-5 py-2.5 text-center text-sm font-medium leading-snug text-white shadow-xl ring-1 ring-white/30"
         >
           {toast}
         </div>

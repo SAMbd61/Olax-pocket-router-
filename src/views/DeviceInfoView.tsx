@@ -22,13 +22,13 @@ export function DeviceInfoView({ state, onNotify }: DeviceInfoViewProps) {
   };
 
   const rows: Array<{ key: string; label: string; value: string; copyable?: boolean }> = [
-    { key: 'Model', label: isBn ? 'ডিভাইস মডেল' : 'Device Model', value: state.deviceInfo.model },
-    { key: 'Chipset', label: isBn ? 'চিপসেট' : 'Chipset', value: state.deviceInfo.chipset },
-    { key: 'Firmware', label: isBn ? 'ফার্মওয়্যার ভার্সন' : 'Firmware Version', value: state.deviceInfo.firmware },
-    { key: 'Hardware', label: isBn ? 'হার্ডওয়্যার ভার্সন' : 'Hardware Version', value: state.deviceInfo.hardware },
-    { key: 'IMEI', label: 'IMEI', value: state.deviceInfo.imei, copyable: true },
-    { key: 'ICCID', label: 'SIM ICCID', value: state.deviceInfo.iccid, copyable: true },
-    { key: 'WAN IP', label: 'WAN IP', value: state.mobileDataEnabled ? state.deviceInfo.wanIp : '—', copyable: true },
+    { key: 'Model', label: isBn ? 'ডিভাইস মডেল' : 'Device Model', value: state.deviceInfo.model || '—' },
+    { key: 'Chipset', label: isBn ? 'চিপসেট' : 'Chipset', value: state.deviceInfo.chipset || '—' },
+    { key: 'Firmware', label: isBn ? 'ফার্মওয়্যার ভার্সন' : 'Firmware Version', value: state.deviceInfo.firmware || '—' },
+    { key: 'Hardware', label: isBn ? 'হার্ডওয়্যার ভার্সন' : 'Hardware Version', value: state.deviceInfo.hardware || '—' },
+    { key: 'IMEI', label: 'IMEI', value: state.deviceInfo.imei || '—', copyable: true },
+    { key: 'ICCID', label: 'SIM ICCID', value: state.deviceInfo.iccid || '—', copyable: true },
+    { key: 'WAN IP', label: 'WAN IP', value: state.mobileDataEnabled && state.deviceInfo.wanIp ? state.deviceInfo.wanIp : '—', copyable: true },
     { key: 'Gateway', label: isBn ? 'গেটওয়ে IP' : 'Gateway IP', value: state.connection.gatewayIp, copyable: true },
     { key: 'Battery', label: isBn ? 'ব্যাটারি ক্ষমতা' : 'Battery Capacity', value: `${state.battery.percent}% (${state.battery.capacityMah.toLocaleString()} mAh)` },
     { key: 'Uptime', label: isBn ? 'সিস্টেম আপটাইম' : 'System Uptime', value: formatUptime(state.uptimeSeconds, state.language) },
@@ -45,7 +45,7 @@ export function DeviceInfoView({ state, onNotify }: DeviceInfoViewProps) {
             <div key={r.key} className="flex items-center justify-between gap-3 py-3">
               <dt className="text-slate-500 dark:text-slate-400">{r.label}</dt>
               <dd className="flex items-center gap-2 font-mono text-xs font-medium tabular-nums text-slate-900 dark:text-slate-100 sm:text-sm">
-                <span>{r.value}</span>
+                <span className="truncate">{r.value}</span>
                 {r.copyable && r.value !== '—' && (
                   <button
                     type="button"
@@ -73,44 +73,56 @@ export function DeviceInfoView({ state, onNotify }: DeviceInfoViewProps) {
         <dl className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
           <div className="flex justify-between py-3">
             <dt className="text-slate-500 dark:text-slate-400">{isBn ? 'অপারেটর' : 'Carrier'}</dt>
-            <dd className="font-semibold text-slate-900 dark:text-slate-100">{state.carrier}</dd>
+            <dd className="font-semibold text-slate-900 dark:text-slate-100">{state.carrier || '—'}</dd>
           </div>
           <div className="flex justify-between py-3">
             <dt className="text-slate-500 dark:text-slate-400">{isBn ? 'সক্রিয় ব্যান্ড' : 'Active Bands'}</dt>
             <dd className="font-mono font-semibold text-[#0d7279] dark:text-teal-400">
-              {state.activeBands.join(' + ')}
+              {state.activeBands.length > 0 ? state.activeBands.join(' + ') : '—'}
             </dd>
           </div>
           <div className="flex justify-between py-3">
             <dt className="text-slate-500 dark:text-slate-400">RSRP</dt>
             <dd className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {state.signal.rsrp} dBm ·{' '}
-              <span className={`font-sans text-xs font-medium ${rsrpQ.toneClass}`}>{rsrpQ.label}</span>
+              {state.signal.rsrp !== 0 ? (
+                <>
+                  {state.signal.rsrp} dBm ·{' '}
+                  <span className={`font-sans text-xs font-medium ${rsrpQ.toneClass}`}>{rsrpQ.label}</span>
+                </>
+              ) : (
+                '—'
+              )}
             </dd>
           </div>
           <div className="flex justify-between py-3">
             <dt className="text-slate-500 dark:text-slate-400">RSRQ</dt>
             <dd className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {state.signal.rsrq} dB
+              {state.signal.rsrq !== 0 ? `${state.signal.rsrq} dB` : '—'}
             </dd>
           </div>
           <div className="flex justify-between py-3">
             <dt className="text-slate-500 dark:text-slate-400">SINR</dt>
             <dd className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {state.signal.sinr} dB ·{' '}
-              <span className={`font-sans text-xs font-medium ${sinrQ.toneClass}`}>{sinrQ.label}</span>
+              {state.signal.sinr !== 0 ? (
+                <>
+                  {state.signal.sinr} dB ·{' '}
+                  <span className={`font-sans text-xs font-medium ${sinrQ.toneClass}`}>{sinrQ.label}</span>
+                </>
+              ) : (
+                '—'
+              )}
             </dd>
           </div>
           <div className="flex justify-between py-3">
             <dt className="text-slate-500 dark:text-slate-400">Cell ID</dt>
             <dd className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {state.signal.cellId}
+              {state.signal.cellId || '—'}
             </dd>
           </div>
           <div className="flex justify-between py-3">
             <dt className="text-slate-500 dark:text-slate-400">PCI / EARFCN</dt>
             <dd className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {state.signal.pci} / {state.signal.earfcn}
+              {state.signal.pci || '—'} / {state.signal.earfcn || '—'}
             </dd>
           </div>
         </dl>

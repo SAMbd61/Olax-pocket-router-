@@ -1,7 +1,5 @@
 import { RouterState } from '../types';
 
-export const ROUTER_IMAGE_PATH = '/src/assets/images/olax_m100_router_1798477964496.jpg';
-
 export interface LteBandMeta {
   id: string;
   freq: string;
@@ -142,298 +140,104 @@ export const BD_CARRIER_PRESETS: Array<{
   },
 ];
 
-function generate30Days(): Array<{ dateLabel: string; downloadGb: number; uploadGb: number }> {
-  const arr = [];
-  const baseValues = [
-    1.8, 2.4, 1.2, 3.1, 2.7, 4.2, 3.6, 2.1, 1.5, 2.9,
-    3.4, 2.2, 1.9, 4.6, 3.8, 2.5, 1.7, 2.8, 3.2, 4.1,
-    2.6, 1.4, 2.3, 3.9, 4.4, 2.9, 3.5, 2.4, 3.1, 1.84,
-  ];
-  for (let i = 0; i < 30; i++) {
-    const d = 30 - i;
-    const dl = baseValues[i];
-    const ul = Number((dl * 0.22).toFixed(2));
-    arr.push({
-      dateLabel: `${d} দিন`,
-      downloadGb: dl,
-      uploadGb: ul,
-    });
-  }
-  return arr;
-}
-
 export const INITIAL_ROUTER_STATE: RouterState = {
   language: 'bn',
   theme: 'light',
   connection: {
-    mode: 'demo',
+    mode: 'live',
     gatewayIp: '192.168.0.1',
     adminUsername: 'admin',
     adminPassword: '',
     lastProbeStatus: 'idle',
     lastProbeMessage: '',
   },
-  mobileDataEnabled: true,
+  mobileDataEnabled: false,
   roamingEnabled: false,
-  carrier: 'Grameenphone',
-  simPhoneNumber: '+880 1712-489021',
-  networkType: '4G+',
-  networkMode: '4g_only',
+  carrier: '',
+  simPhoneNumber: '',
+  networkType: 'No Signal',
+  networkMode: 'auto',
   globalSpeedLimit: 'full',
   smartTowerEnabled: true,
   statusBarShortcuts: false,
   showWifiPassword: false,
   showWifiBarcode: false,
   showSimNumber: false,
-  activeBands: ['B3', 'B40'],
-  lockedBands: ['B1', 'B3', 'B40', 'B41'],
+  activeBands: [],
+  lockedBands: ['B1', 'B3', 'B5', 'B7', 'B20', 'B28', 'B38', 'B40', 'B41'],
   autoBandSelection: true,
   signal: {
-    bars: 4,
-    rsrp: -84,
-    rsrq: -9,
-    rssi: -58,
-    sinr: 18,
-    cellId: '40821412',
-    pci: '214',
-    earfcn: '1650',
+    bars: 0,
+    rsrp: 0,
+    rsrq: 0,
+    rssi: 0,
+    sinr: 0,
+    cellId: '',
+    pci: '',
+    earfcn: '',
   },
   speed: {
-    downMbps: 34.8,
-    upMbps: 11.4,
-    pingMs: 32,
-    historyDown: [22.4, 26.1, 29.8, 25.0, 31.6, 38.2, 33.4, 36.1, 29.5, 34.2, 37.9, 34.8],
-    historyUp: [7.2, 8.5, 9.1, 7.8, 10.4, 12.6, 11.0, 10.8, 9.6, 11.2, 12.1, 11.4],
+    downMbps: 0,
+    upMbps: 0,
+    pingMs: 0,
+    historyDown: [0, 0],
+    historyUp: [0, 0],
   },
-  speedTestHistory: [
-    { id: 'st-1', timestamp: 'আজ, ১০:১৫ AM', pingMs: 31, downMbps: 38.4, upMbps: 12.1 },
-    { id: 'st-2', timestamp: 'গতকাল, ০৮:৪০ PM', pingMs: 35, downMbps: 29.6, upMbps: 9.4 },
-  ],
+  speedTestHistory: [],
   battery: {
-    percent: 78,
+    percent: 0,
     capacityMah: 10000,
     isCharging: false,
-    reverseCharging: true,
-    tempCelsius: 33,
-    estimatedHoursLeft: 14.5,
+    reverseCharging: false,
+    tempCelsius: 0,
+    estimatedHoursLeft: 0,
     sleepTimer: '30',
-    wifiPowerMode: 'high',
+    wifiPowerMode: 'medium',
   },
   dataPlan: {
     monthlyLimitGb: 100,
     warningPercent: 80,
     autoDisconnectOnLimit: false,
     billingDay: 1,
-    todayUsedGb: 1.84,
-    monthUsedGb: 46.7,
-    daily7: [
-      { dateLabel: 'শনি', downloadGb: 3.1, uploadGb: 0.7 },
-      { dateLabel: 'রবি', downloadGb: 2.4, uploadGb: 0.5 },
-      { dateLabel: 'সোম', downloadGb: 4.2, uploadGb: 0.9 },
-      { dateLabel: 'মঙ্গল', downloadGb: 2.9, uploadGb: 0.6 },
-      { dateLabel: 'বুধ', downloadGb: 3.6, uploadGb: 0.8 },
-      { dateLabel: 'বৃহ', downloadGb: 2.8, uploadGb: 0.6 },
-      { dateLabel: 'আজ', downloadGb: 1.48, uploadGb: 0.36 },
-    ],
-    daily30: generate30Days(),
+    todayUsedGb: 0,
+    monthUsedGb: 0,
+    daily7: [],
+    daily30: [],
   },
   wifi: {
     '2.4ghz': {
       enabled: true,
-      ssid: 'OLAX_M100_2.4G',
-      password: 'M100@Home2026',
+      ssid: '',
+      password: '',
       hidden: false,
       security: 'WPA2-PSK',
-      channel: '6',
-      bandwidth: '20',
-      maxUsers: 16,
+      channel: 'auto',
+      bandwidth: 'auto',
+      maxUsers: 10,
     },
     '5.8ghz': {
       enabled: true,
-      ssid: 'OLAX_M100_5G',
-      password: 'M100@Fast2026',
+      ssid: '',
+      password: '',
       hidden: false,
       security: 'WPA2-PSK',
-      channel: '149',
-      bandwidth: '40',
-      maxUsers: 16,
+      channel: 'auto',
+      bandwidth: 'auto',
+      maxUsers: 10,
     },
   },
   macFilterMode: 'off',
-  apns: [
-    {
-      id: 'apn-gp',
-      name: 'Grameenphone Internet',
-      apn: 'gpinternet',
-      username: '',
-      password: '',
-      authType: 'none',
-      ipType: 'IPv4v6',
-      isActive: true,
-    },
-    {
-      id: 'apn-robi',
-      name: 'Robi Internet',
-      apn: 'internet',
-      username: '',
-      password: '',
-      authType: 'none',
-      ipType: 'IPv4',
-      isActive: false,
-    },
-    {
-      id: 'apn-bl',
-      name: 'Banglalink Web',
-      apn: 'blweb',
-      username: '',
-      password: '',
-      authType: 'none',
-      ipType: 'IPv4',
-      isActive: false,
-    },
-  ],
-  devices: [
-    {
-      id: 'dev-1',
-      hostname: 'Pixel-8-Pro',
-      nickname: 'আমার ফোন',
-      deviceType: 'phone',
-      ip: '192.168.0.102',
-      mac: 'A4:5E:60:C1:82:1F',
-      band: '5.8ghz',
-      connectedSinceMinutes: 142,
-      signalRssi: -46,
-      currentDownMbps: 14.2,
-      currentUpMbps: 3.1,
-      usedMb: 1248,
-      blocked: false,
-      speedLimitMbps: 'unlimited',
-    },
-    {
-      id: 'dev-2',
-      hostname: 'ThinkPad-X1',
-      nickname: 'অফিস ল্যাপটপ',
-      deviceType: 'laptop',
-      ip: '192.168.0.105',
-      mac: '3C:22:FB:90:44:B2',
-      band: '5.8ghz',
-      connectedSinceMinutes: 265,
-      signalRssi: -52,
-      currentDownMbps: 16.4,
-      currentUpMbps: 6.8,
-      usedMb: 3420,
-      blocked: false,
-      speedLimitMbps: 'unlimited',
-    },
-    {
-      id: 'dev-3',
-      hostname: 'iPad-Air',
-      nickname: 'ট্যাবলেট',
-      deviceType: 'tablet',
-      ip: '192.168.0.108',
-      mac: 'DC:A9:04:1B:77:93',
-      band: '2.4ghz',
-      connectedSinceMinutes: 84,
-      signalRssi: -58,
-      currentDownMbps: 3.1,
-      currentUpMbps: 0.9,
-      usedMb: 684,
-      blocked: false,
-      speedLimitMbps: '10',
-    },
-    {
-      id: 'dev-4',
-      hostname: 'Samsung-SmartTV',
-      nickname: 'লিভিং রুম টিভি',
-      deviceType: 'tv',
-      ip: '192.168.0.112',
-      mac: '88:75:56:E4:11:0A',
-      band: '2.4ghz',
-      connectedSinceMinutes: 51,
-      signalRssi: -63,
-      currentDownMbps: 1.1,
-      currentUpMbps: 0.6,
-      usedMb: 912,
-      blocked: false,
-      speedLimitMbps: 'unlimited',
-    },
-    {
-      id: 'dev-5',
-      hostname: 'Redmi-Note-12',
-      nickname: 'অতিথির ফোন',
-      deviceType: 'phone',
-      ip: '192.168.0.119',
-      mac: '64:A2:F9:33:C0:7E',
-      band: '2.4ghz',
-      connectedSinceMinutes: 18,
-      signalRssi: -71,
-      currentDownMbps: 0,
-      currentUpMbps: 0,
-      usedMb: 194,
-      blocked: true,
-      speedLimitMbps: '5',
-    },
-  ],
-  sms: [
-    {
-      id: 'sms-1',
-      folder: 'inbox',
-      sender: 'GP-INFO',
-      body: 'আপনার বর্তমান ইন্টারনেট ব্যালেন্স ৫৩.৩ GB। মেয়াদ শেষ হবে ১৪ দিন পর। ব্যালেন্স জানতে ডায়াল করুন *121*1*2#।',
-      timestamp: 'আজ, ১০:২৪ AM',
-      read: false,
-    },
-    {
-      id: 'sms-2',
-      folder: 'inbox',
-      sender: '121',
-      body: 'আপনার Olax M100 নম্বরে ৫০ GB ৩০ দিনের প্যাক সফলভাবে চালু হয়েছে। চার্জ ৬৯৮ টাকা।',
-      timestamp: 'গতকাল, ০৬:১৫ PM',
-      read: true,
-    },
-    {
-      id: 'sms-3',
-      folder: 'inbox',
-      sender: 'GP-ALERT',
-      body: 'মাসিক ডেটা ব্যবহার ৪৫ GB অতিক্রম করেছে। অতিরিক্ত চার্জ এড়াতে আপনার ডেটা লিমিট চেক করুন।',
-      timestamp: '২ দিন আগে',
-      read: true,
-    },
-    {
-      id: 'sms-4',
-      folder: 'sent',
-      sender: '21213',
-      body: 'STATUS',
-      timestamp: '৩ দিন আগে',
-      read: true,
-    },
-  ],
-  uptimeSeconds: 51842,
+  apns: [],
+  devices: [],
+  sms: [],
+  uptimeSeconds: 0,
   deviceInfo: {
     model: 'OLAX M100',
-    chipset: 'ZX297520V3E',
-    firmware: 'OLAX_M100_V1.4.2_BD',
-    hardware: 'M100_HW_R3',
-    imei: '864912058391042',
-    iccid: '89880172940018294012',
-    wanIp: '100.84.219.47',
+    chipset: '',
+    firmware: '',
+    hardware: '',
+    imei: '',
+    iccid: '',
+    wanIp: '',
   },
 };
-
-export function simulateUssdResponse(code: string, carrier: string, monthUsedGb: number, limitGb: number): string {
-  const remaining = Math.max(0, limitGb - monthUsedGb).toFixed(2);
-  const c = code.trim();
-  if (c === '*566#' || c === '*222#' || c === '*124#' || c === '*778#' || c === '*152#') {
-    return `${carrier}: মূল ব্যালেন্স ১৪২.৫০ টাকা। মেয়াদ: ২৮ মার্চ ২০২৭।`;
-  }
-  if (c === '*121*1*2#' || c === '*3#' || c === '*5000*500#') {
-    return `${carrier} ডেটা প্যাক: অবশিষ্ট ${remaining} GB (মোট ${limitGb} GB)। মেয়াদ ১৪ দিন।`;
-  }
-  if (c === '*2#' || c === '*511#' || c === '*551#') {
-    return `${carrier} নম্বর: +880 17XX-XXXXXX`;
-  }
-  if (c === '*121#' || c === '*140#' || c === '*111#') {
-    return `${carrier} মেনু:\n1. ব্যালেন্স ও প্যাক\n2. ইন্টারনেট অফার\n3. মিনিট বান্ডেল\n4. কাস্টমার কেয়ার`;
-  }
-  return `${carrier} (${c}): অনুরোধ সম্পন্ন হয়েছে (ডেমো রেসপন্স)।`;
-}

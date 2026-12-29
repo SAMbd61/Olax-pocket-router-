@@ -12,7 +12,7 @@ export type NavTab =
   | 'devices'
   | 'data';
 
-export type ConnectionMode = 'demo' | 'live';
+export type ConnectionMode = 'live';
 export type NetworkMode = 'auto' | '4g_only' | '3g_only';
 export type WifiBandKey = '2.4ghz' | '5.8ghz';
 export type SecurityMode = 'WPA2-PSK' | 'WPA/WPA2-PSK' | 'WPA3/WPA2-Mixed';

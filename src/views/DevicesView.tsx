@@ -126,14 +126,6 @@ export function DevicesView({
         </div>
       </div>
 
-      {state.connection.mode !== 'live' && (
-        <div className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-medium text-[#0b5c63] dark:border-teal-800/60 dark:bg-teal-950/40 dark:text-teal-200">
-          {isBn
-            ? 'ডেমো তালিকা দেখানো হচ্ছে (উদাহরণ নাম)। আসল রাউটারের যুক্ত ডিভাইস দেখতে Termux-এ সার্ভার চালু করে http://localhost:3000 খুলুন।'
-            : 'Showing demo sample devices. Open http://localhost:3000 with the local Termux server running to view real connected phones.'}
-        </div>
-      )}
-
       {state.globalSpeedLimit !== 'full' && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
           {isBn

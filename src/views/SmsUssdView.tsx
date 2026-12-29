@@ -295,7 +295,7 @@ export function SmsUssdView({
             {isBn ? 'USSD কোড ডায়াল' : 'USSD Quick Dial'}
           </h3>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {state.carrier} · {isBn ? 'দ্রুত ব্যালেন্স ও প্যাক চেক' : 'Quick balance checks'}
+            {state.carrier || 'OLAX M100'} · {isBn ? 'দ্রুত ব্যালেন্স ও প্যাক চেক' : 'Quick balance checks'}
           </p>
 
           <form
