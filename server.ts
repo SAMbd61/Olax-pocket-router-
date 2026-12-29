@@ -390,7 +390,7 @@ async function postRouterSet(
   ip: string,
   goformId: string,
   params: Record<string, string | number | boolean>,
-  timeoutMs = 4500
+  timeoutMs = 8000
 ): Promise<Record<string, unknown>> {
   const preferred = routerProtocol.get(ip);
   const candidates: Array<{ proto: 'reqproc' | 'goform'; path: string }> =
@@ -629,23 +629,25 @@ app.post('/api/router/set', async (req, res) => {
   }
 
   try {
-    const data = await postRouterSet(ip.trim(), goformId, safeParams, 4500);
+    const data = await postRouterSet(ip.trim(), goformId, safeParams, 8000);
     const code = String(data.result ?? '');
     const rejected = code === '1' || code === 'failure' || code === '2' || code === 'error';
     if (rejected) {
       res.status(200).json({
         ok: false,
         error: code === '1' ? 'AUTH_OR_REJECTED' : 'ROUTER_REJECTED',
+        detail: `result=${code}`,
         data,
       });
       return;
     }
     res.json({ ok: true, data });
   } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Network error';
     res.status(502).json({
       ok: false,
       error: 'UNREACHABLE',
-      detail: err instanceof Error ? err.message : 'Network error',
+      detail,
     });
   }
 });

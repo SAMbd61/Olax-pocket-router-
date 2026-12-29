@@ -95,7 +95,7 @@ export async function routerSetCommand(
   ip: string,
   goformId: string,
   params: Record<string, string | number | boolean>
-): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
+): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; detail?: string }> {
   try {
     const res = await fetch('/api/router/set', {
       method: 'POST',

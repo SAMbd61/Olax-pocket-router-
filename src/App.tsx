@@ -358,25 +358,29 @@ export default function App() {
 
   const forwardIfLive = async (
     goformId: string,
-    params: Record<string, string | number | boolean>
-  ) => {
-    if (state.connection.mode !== 'live') return;
+    params: Record<string, string | number | boolean>,
+    silentError = false
+  ): Promise<{ ok: boolean; error?: string; detail?: string; data?: Record<string, unknown> }> => {
+    if (state.connection.mode !== 'live') return { ok: true };
     const res = await routerSetCommand(state.connection.gatewayIp, goformId, params);
-    if (!res.ok) {
-      if (res.error === 'AUTH_OR_REJECTED') {
+    if (!res.ok && !silentError) {
+      if (res.error === 'AUTH_OR_REJECTED' || res.error === 'ROUTER_REJECTED') {
+        const rawCode = res.data?.result !== undefined ? String(res.data.result) : res.error;
         notify(
           isBn
-            ? 'রাউটার কমান্ডটি প্রত্যাখ্যান করেছে — নেটওয়ার্ক ম্যানেজার → রাউটার IP ও লগইন থেকে অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।'
-            : 'Router rejected command — sign in under Network Manager → Router IP & Login.'
+            ? `রাউটার কমান্ড প্রত্যাখ্যান করেছে (${rawCode}) — নেটওয়ার্ক ম্যানেজার → রাউটার IP ও লগইন থেকে অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।`
+            : `Router rejected command (${rawCode}) — sign in under Network Manager → Router IP & Login.`
         );
       } else {
+        const reason = res.detail || res.error || 'UNREACHABLE';
         notify(
           isBn
-            ? 'লাইভ রাউটারে কমান্ড পাঠানো যায়নি; লোকাল স্টেট আপডেট হয়েছে।'
-            : 'Could not reach live router; updated local state.'
+            ? `রাউটারে কমান্ড পাঠানো যায়নি (${reason})`
+            : `Could not reach live router (${reason})`
         );
       }
     }
+    return res;
   };
 
   const syncFromLiveRouter = async (overrideIp?: string): Promise<boolean> => {
@@ -601,34 +605,72 @@ export default function App() {
   };
 
   const handleSaveWifiBand = (band: WifiBandKey, next: WifiBandConfig) => {
-    lastWifiSaveAtRef.current = Date.now();
-    setState((prev) => ({
-      ...prev,
-      wifi: { ...prev.wifi, [band]: next },
-    }));
-    void forwardIfLive('SET_WIFI_SSID1_SETTINGS', {
+    if (state.connection.mode !== 'live') {
+      setState((prev) => ({
+        ...prev,
+        wifi: { ...prev.wifi, [band]: next },
+      }));
+      notify(
+        isBn
+          ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi সেভ হয়েছে (ডেমো মোড)`
+          : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved (Demo Mode)`
+      );
+      return;
+    }
+
+    const encodedPass = encodeWifiPasswordBase64(next.password);
+    const authMode =
+      next.security === 'WPA3/WPA2-Mixed'
+        ? 'WPA2WPA3'
+        : next.security === 'WPA/WPA2-PSK'
+          ? 'WPAPSKWPA2PSK'
+          : 'WPA2PSK';
+    const payload = {
       ssid: next.ssid,
+      SSID1: next.ssid,
       m_SSID: next.ssid,
-      AuthMode:
-        next.security === 'WPA3/WPA2-Mixed'
-          ? 'WPA2WPA3'
-          : next.security === 'WPA/WPA2-PSK'
-            ? 'WPAPSKWPA2PSK'
-            : 'WPA2PSK',
+      AuthMode: authMode,
       HideSSID: next.hidden ? '1' : '0',
       m_HideSSID: next.hidden ? '1' : '0',
-      WPAPSK1_encode: encodeWifiPasswordBase64(next.password),
+      WPAPSK1_encode: encodedPass,
+      WPAPSK1: next.password,
+      passphrase: next.password,
       MAX_Access_num: next.maxUsers,
       Channel: next.channel === 'auto' ? '0' : next.channel,
       m_ssid_enable: next.enabled ? '1' : '0',
+      wifiEnabled: next.enabled ? '1' : '0',
       wifi_band: band === '5.8ghz' ? 'a' : 'b',
       cipher: '1',
-    });
-    notify(
-      isBn
-        ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi সেভ হয়েছে`
-        : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved`
-    );
+    };
+
+    void (async () => {
+      let res = await forwardIfLive('SET_WIFI_SSID1_SETTINGS', payload, true);
+      if (!res.ok && res.error !== 'UNREACHABLE') {
+        res = await forwardIfLive('SET_WIFI_INFO', payload, true);
+      }
+      if (res.ok) {
+        lastWifiSaveAtRef.current = Date.now();
+        setState((prev) => ({
+          ...prev,
+          wifi: { ...prev.wifi, [band]: next },
+        }));
+        notify(
+          isBn
+            ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi রাউটারে সেভ হয়েছে!`
+            : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved to router!`
+        );
+      } else {
+        const rawCode =
+          res.data?.result !== undefined
+            ? `result=${String(res.data.result)}`
+            : res.detail || res.error || 'error';
+        notify(
+          isBn
+            ? `Wi-Fi পরিবর্তন ব্যর্থ (${rawCode}) — অ্যাডমিন লগইন/পাসওয়ার্ড যাচাই করুন।`
+            : `Wi-Fi update failed (${rawCode}) — verify admin login.`
+        );
+      }
+    })();
   };
 
   const handleUpdateNetwork = (patch: Partial<RouterState>) => {
@@ -1218,7 +1260,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#094f55] px-5 py-2.5 text-sm font-medium text-white shadow-lg dark:bg-teal-400 dark:text-[#081215]"
+          className="fixed bottom-5 left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[#094f55] px-5 py-2.5 text-center text-sm font-medium leading-snug text-white shadow-lg dark:bg-teal-400 dark:text-[#081215]"
         >
           {toast}
         </div>
