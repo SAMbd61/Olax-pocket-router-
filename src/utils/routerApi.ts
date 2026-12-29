@@ -1,6 +1,17 @@
+export interface RawRouterStation {
+  mac_addr?: string;
+  hostname?: string;
+  ip_addr?: string;
+  dev_type?: string;
+  ip_type?: string;
+  connect_time?: string;
+}
+
 export interface ProbeResponse {
   ok: boolean;
   ip?: string;
+  protocol?: 'reqproc' | 'goform';
+  firmware?: string;
   data?: Record<string, string>;
   error?: string;
   message?: string;
@@ -11,6 +22,8 @@ export interface LoginResponse {
   ip?: string;
   result?: string;
   method?: string;
+  protocol?: 'reqproc' | 'goform';
+  firmware?: string;
   error?: string;
   message?: string;
 }
@@ -55,7 +68,13 @@ export async function loginRouter(
 
 export async function syncRouterStatus(
   ip: string
-): Promise<{ ok: boolean; data?: Record<string, string>; error?: string }> {
+): Promise<{
+  ok: boolean;
+  protocol?: 'reqproc' | 'goform';
+  data?: Record<string, string>;
+  stations?: RawRouterStation[];
+  error?: string;
+}> {
   try {
     const res = await fetch('/api/router/sync', {
       method: 'POST',

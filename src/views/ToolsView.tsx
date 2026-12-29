@@ -14,6 +14,7 @@ import { RouterState, SpeedTestRecord } from '../types';
 import { downloadJsonFile } from '../utils/formatters';
 import { TealActionRow } from '../components/TealActionRow';
 import { ToggleSwitch } from '../components/Controls';
+import { ActionModal } from '../components/ActionModal';
 
 interface ToolsViewProps {
   state: RouterState;
@@ -267,10 +268,24 @@ export function ToolsView({
         />
       </div>
 
-      {/* Interactive Speed Test Gauge Card */}
-      {showSpeedPanel && (
-        <section className="rounded-3xl border border-[#0d7279]/20 bg-white p-6 shadow-sm dark:border-teal-500/20 dark:bg-[#0f1f24]">
-          <div className="flex flex-col items-center text-center">
+      {/* Interactive Speed Test Gauge Modal */}
+      <ActionModal
+        open={showSpeedPanel}
+        title={isBn ? 'ইন্টারনেট স্পিড টেস্ট' : 'Internet Speed Test'}
+        subtitle={
+          testingPhase === 'idle' || testingPhase === 'done'
+            ? `${state.carrier} · ${state.activeBands.join('+')}`
+            : isBn
+              ? 'পরীক্ষা চলছে...'
+              : 'Testing...'
+        }
+        onClose={() => {
+          if (timerRef.current) window.clearInterval(timerRef.current);
+          setTestingPhase('idle');
+          setShowSpeedPanel(false);
+        }}
+      >
+        <div className="flex flex-col items-center text-center">
             <svg viewBox="0 0 200 120" className="h-44 w-64">
               <path
                 d="M 20 102 A 80 80 0 0 1 180 102"
@@ -363,8 +378,7 @@ export function ToolsView({
               </div>
             )}
           </div>
-        </section>
-      )}
+      </ActionModal>
     </div>
   );
 }

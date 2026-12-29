@@ -23,7 +23,12 @@ import {
   INITIAL_ROUTER_STATE,
   simulateUssdResponse,
 } from './data/presets';
-import { routerSetCommand, syncRouterStatus } from './utils/routerApi';
+import {
+  probeRouter,
+  RawRouterStation,
+  routerSetCommand,
+  syncRouterStatus,
+} from './utils/routerApi';
 import {
   computeLteBandHexMask,
   encodeWifiPasswordBase64,
@@ -131,6 +136,80 @@ function getParentTab(tab: NavTab): NavTab {
   return 'home';
 }
 
+function mapRouterBatteryPercent(
+  batteryValue?: string,
+  batteryPers?: string
+): number | null {
+  const direct = Number(batteryValue);
+  if (batteryValue && !Number.isNaN(direct) && direct > 0) {
+    return Math.min(100, Math.round(direct));
+  }
+  const pers = Number(batteryPers);
+  if (batteryPers !== undefined && batteryPers !== '' && !Number.isNaN(pers)) {
+    if (pers <= 4) {
+      const table = [5, 25, 50, 75, 100];
+      return table[Math.max(0, Math.min(4, Math.round(pers)))];
+    }
+    return Math.min(100, Math.max(0, Math.round(pers)));
+  }
+  return null;
+}
+
+function mapRouterAuthMode(mode?: string): WifiBandConfig['security'] | null {
+  if (!mode) return null;
+  const upper = mode.toUpperCase();
+  if (upper.includes('WPA3')) return 'WPA3/WPA2-Mixed';
+  if (upper === 'WPAPSKWPA2PSK' || upper === 'WPA/WPA2-PSK') return 'WPA/WPA2-PSK';
+  if (upper.includes('WPA2')) return 'WPA2-PSK';
+  return null;
+}
+
+function mapRouterCoverage(cov?: string): RouterState['battery']['wifiPowerMode'] | null {
+  if (cov === 'long_mode') return 'high';
+  if (cov === 'medium_mode') return 'medium';
+  if (cov === 'short_mode') return 'eco';
+  return null;
+}
+
+function inferDeviceType(name: string): RouterState['devices'][number]['deviceType'] {
+  const lower = name.toLowerCase();
+  if (lower.includes('mac') || lower.includes('pc') || lower.includes('laptop') || lower.includes('desktop') || lower.includes('win')) return 'laptop';
+  if (lower.includes('tab') || lower.includes('ipad')) return 'tablet';
+  if (lower.includes('tv') || lower.includes('roku') || lower.includes('chromecast')) return 'tv';
+  if (lower.includes('esp') || lower.includes('cam') || lower.includes('iot') || lower.includes('watch')) return 'iot';
+  return 'phone';
+}
+
+function mapRouterStations(
+  rawStations: RawRouterStation[],
+  existingDevices: RouterState['devices']
+): RouterState['devices'] {
+  const prevByMac = new Map(existingDevices.map((d) => [d.mac.toUpperCase(), d]));
+  return rawStations
+    .filter((s) => Boolean(s.mac_addr))
+    .map((s, idx) => {
+      const mac = String(s.mac_addr ?? '').toUpperCase();
+      const prev = prevByMac.get(mac);
+      const hostname = (s.hostname || `Device-${idx + 1}`).trim();
+      return {
+        id: prev?.id ?? `live-${mac.replace(/:/g, '')}`,
+        hostname,
+        nickname: prev?.nickname ?? hostname,
+        deviceType: prev?.deviceType ?? inferDeviceType(hostname),
+        ip: s.ip_addr || prev?.ip || '—',
+        mac,
+        band: prev?.band ?? '2.4ghz',
+        connectedSinceMinutes: prev?.connectedSinceMinutes ?? 0,
+        signalRssi: prev?.signalRssi ?? -62,
+        currentDownMbps: prev?.currentDownMbps ?? 0,
+        currentUpMbps: prev?.currentUpMbps ?? 0,
+        usedMb: prev?.usedMb ?? 0,
+        blocked: prev?.blocked ?? false,
+        speedLimitMbps: prev?.speedLimitMbps ?? 'unlimited',
+      };
+    });
+}
+
 export default function App() {
   const [state, setState] = useState<RouterState>(loadInitialState);
   const [activeTab, setActiveTab] = useState<NavTab>('home');
@@ -160,9 +239,15 @@ export default function App() {
     document.documentElement.lang = state.language;
   }, [state.theme, state.language]);
 
-  // Subtle demo speed/uptime ticker + enforces autoDisconnectOnLimit when limit reached
+  // Subtle demo speed/uptime ticker in demo mode; real 5s polling in live mode
   useEffect(() => {
     if (rebooting) return;
+    if (state.connection.mode === 'live') {
+      const liveTimer = window.setInterval(() => {
+        void syncFromLiveRouter();
+      }, 5000);
+      return () => window.clearInterval(liveTimer);
+    }
     const timer = window.setInterval(() => {
       setState((prev) => {
         if (!prev.mobileDataEnabled) {
@@ -205,7 +290,34 @@ export default function App() {
       });
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [rebooting]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rebooting, state.connection.mode, state.connection.gatewayIp]);
+
+  // Auto-detect real Olax M100 when running locally (e.g. Termux / PC on router Wi-Fi)
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const probe = await probeRouter(state.connection.gatewayIp);
+      if (cancelled || !probe.ok) return;
+      setState((prev) => ({
+        ...prev,
+        connection: {
+          ...prev.connection,
+          mode: 'live',
+          lastProbeStatus: 'ok',
+          lastProbeMessage:
+            prev.language === 'bn'
+              ? `${probe.ip ?? prev.connection.gatewayIp} রাউটার সরাসরি সংযুক্ত (${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''})।`
+              : `Connected directly to ${probe.ip ?? prev.connection.gatewayIp} (${probe.protocol ?? 'reqproc'}).`,
+        },
+      }));
+      await syncFromLiveRouter(probe.ip ?? state.connection.gatewayIp);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const forwardIfLive = async (
     goformId: string,
@@ -214,26 +326,53 @@ export default function App() {
     if (state.connection.mode !== 'live') return;
     const res = await routerSetCommand(state.connection.gatewayIp, goformId, params);
     if (!res.ok) {
-      notify(
-        isBn
-          ? 'লাইভ রাউটারে কমান্ড পাঠানো যায়নি; লোকাল স্টেট আপডেট হয়েছে।'
-          : 'Could not reach live router; updated local state.'
-      );
+      if (res.error === 'AUTH_OR_REJECTED') {
+        notify(
+          isBn
+            ? 'রাউটার কমান্ডটি প্রত্যাখ্যান করেছে — নেটওয়ার্ক ম্যানেজার → রাউটার IP ও লগইন থেকে অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।'
+            : 'Router rejected command — sign in under Network Manager → Router IP & Login.'
+        );
+      } else {
+        notify(
+          isBn
+            ? 'লাইভ রাউটারে কমান্ড পাঠানো যায়নি; লোকাল স্টেট আপডেট হয়েছে।'
+            : 'Could not reach live router; updated local state.'
+        );
+      }
     }
   };
 
-  const syncFromLiveRouter = async (): Promise<boolean> => {
-    const res = await syncRouterStatus(state.connection.gatewayIp);
+  const syncFromLiveRouter = async (overrideIp?: string): Promise<boolean> => {
+    const res = await syncRouterStatus(overrideIp ?? state.connection.gatewayIp);
     if (!res.ok || !res.data) return false;
     const d = res.data;
+    const liveStations = Array.isArray(res.stations) ? res.stations : null;
+
     setState((prev) => {
       const rsrpVal = Number(d.lte_rsrp || d.rsrp);
+      const rssiVal = Number(d.rssi);
       const rsrqVal = Number(d.lte_rsrq || d.rsrq);
       const sinrVal = Number(d.lte_snr || d.sinr);
-      const battVal = Number(d.battery_pers || d.battery_value);
+      const battPct = mapRouterBatteryPercent(d.battery_value, d.battery_pers);
       const signalBars = Number(d.signalbar);
       const rxThrpt = Number(d.realtime_rx_thrpt);
       const txThrpt = Number(d.realtime_tx_thrpt);
+      const hasRxThrpt = d.realtime_rx_thrpt !== undefined && d.realtime_rx_thrpt !== '' && !Number.isNaN(rxThrpt) && rxThrpt >= 0;
+      const hasTxThrpt = d.realtime_tx_thrpt !== undefined && d.realtime_tx_thrpt !== '' && !Number.isNaN(txThrpt) && txThrpt >= 0;
+      const nextDown = hasRxThrpt ? Number(((rxThrpt * 8) / 1_000_000).toFixed(1)) : prev.speed.downMbps;
+      const nextUp = hasTxThrpt ? Number(((txThrpt * 8) / 1_000_000).toFixed(1)) : prev.speed.upMbps;
+
+      const monthlyRx = Number(d.monthly_rx_bytes);
+      const monthlyTx = Number(d.monthly_tx_bytes);
+      const hasMonthly =
+        !Number.isNaN(monthlyRx) &&
+        !Number.isNaN(monthlyTx) &&
+        (monthlyRx > 0 || monthlyTx > 0);
+      const monthUsedGb = hasMonthly
+        ? Number(((monthlyRx + monthlyTx) / 1_073_741_824).toFixed(2))
+        : prev.dataPlan.monthUsedGb;
+
+      const realtimeTime = Number(d.realtime_time);
       const activeBandStr = d.wan_active_band || d.lte_band || '';
       const activeBands = activeBandStr
         ? activeBandStr
@@ -242,22 +381,54 @@ export default function App() {
             .map((b) => (b.startsWith('B') ? b : `B${b.replace(/[^0-9]/g, '')}`))
         : prev.activeBands;
 
+      const mappedAuth = mapRouterAuthMode(d.AuthMode);
+      const mappedCov = mapRouterCoverage(d.wifi_coverage);
+      const rawSim = (d.sim_iccid || '').trim();
+      const simLooksLikePhone = /^0?\d{10,14}$/.test(rawSim);
+      const nextNetType =
+        d.network_type === 'LTE_CA'
+          ? '4G+'
+          : d.network_type === 'LTE'
+            ? '4G LTE'
+            : d.network_type === 'WCDMA' || d.network_type === 'HSPA+' || d.network_type === '3G'
+              ? '3G'
+              : d.network_type === 'NO_SERVICE'
+                ? 'No Signal'
+                : prev.networkType;
+      const nextNetMode =
+        d.net_select === 'Only_LTE'
+          ? '4g_only'
+          : d.net_select === 'Only_WCDMA'
+            ? '3g_only'
+            : d.net_select === 'NETWORK_auto'
+              ? 'auto'
+              : prev.networkMode;
+
       return {
         ...prev,
         carrier: d.network_provider || prev.carrier,
-        networkType:
-          d.network_type === 'LTE'
-            ? '4G LTE'
-            : d.network_type === 'LTE_CA'
-              ? '4G+'
-              : prev.networkType,
-        mobileDataEnabled:
-          d.ppp_status ? d.ppp_status.includes('connected') : prev.mobileDataEnabled,
+        simPhoneNumber: simLooksLikePhone ? rawSim : prev.simPhoneNumber,
+        networkType: nextNetType,
+        networkMode: nextNetMode,
+        roamingEnabled:
+          d.roam_setting_option === 'on'
+            ? true
+            : d.roam_setting_option === 'off'
+              ? false
+              : prev.roamingEnabled,
+        mobileDataEnabled: d.ppp_status
+          ? d.ppp_status.includes('connected')
+          : prev.mobileDataEnabled,
+        uptimeSeconds:
+          !Number.isNaN(realtimeTime) && realtimeTime > 0
+            ? Math.round(realtimeTime)
+            : prev.uptimeSeconds,
         activeBands: activeBands.length > 0 ? activeBands : prev.activeBands,
         signal: {
           ...prev.signal,
           bars: !Number.isNaN(signalBars) && signalBars > 0 ? signalBars : prev.signal.bars,
           rsrp: !Number.isNaN(rsrpVal) && rsrpVal !== 0 ? rsrpVal : prev.signal.rsrp,
+          rssi: !Number.isNaN(rssiVal) && rssiVal !== 0 ? rssiVal : prev.signal.rssi,
           rsrq: !Number.isNaN(rsrqVal) && rsrqVal !== 0 ? rsrqVal : prev.signal.rsrq,
           sinr: !Number.isNaN(sinrVal) && sinrVal !== 0 ? sinrVal : prev.signal.sinr,
           cellId: d.cell_id || prev.signal.cellId,
@@ -265,13 +436,24 @@ export default function App() {
         },
         battery: {
           ...prev.battery,
-          percent: !Number.isNaN(battVal) && battVal > 0 ? Math.min(100, battVal) : prev.battery.percent,
-          isCharging: d.battery_charging === '1' || prev.battery.isCharging,
+          percent: battPct !== null ? battPct : prev.battery.percent,
+          isCharging: d.battery_charging === '1',
+          wifiPowerMode: mappedCov ?? prev.battery.wifiPowerMode,
+        },
+        dataPlan: {
+          ...prev.dataPlan,
+          monthUsedGb,
         },
         speed: {
           ...prev.speed,
-          downMbps: !Number.isNaN(rxThrpt) && rxThrpt >= 0 ? Number((rxThrpt / 131072).toFixed(1)) : prev.speed.downMbps,
-          upMbps: !Number.isNaN(txThrpt) && txThrpt >= 0 ? Number((txThrpt / 131072).toFixed(1)) : prev.speed.upMbps,
+          downMbps: nextDown,
+          upMbps: nextUp,
+          historyDown: hasRxThrpt
+            ? [...prev.speed.historyDown.slice(1), nextDown]
+            : prev.speed.historyDown,
+          historyUp: hasTxThrpt
+            ? [...prev.speed.historyUp.slice(1), nextUp]
+            : prev.speed.historyUp,
         },
         wifi: {
           ...prev.wifi,
@@ -279,14 +461,21 @@ export default function App() {
             ...prev.wifi['2.4ghz'],
             ssid: d.SSID1 || prev.wifi['2.4ghz'].ssid,
             hidden: d.HideSSID ? d.HideSSID === '1' : prev.wifi['2.4ghz'].hidden,
+            security: mappedAuth ?? prev.wifi['2.4ghz'].security,
             maxUsers: Number(d.MAX_Access_num) || prev.wifi['2.4ghz'].maxUsers,
-            channel: d.Channel || prev.wifi['2.4ghz'].channel,
+            channel:
+              d.Channel === '0'
+                ? 'auto'
+                : d.Channel || prev.wifi['2.4ghz'].channel,
           },
         },
+        devices: liveStations
+          ? mapRouterStations(liveStations, prev.devices)
+          : prev.devices,
         deviceInfo: {
           ...prev.deviceInfo,
           imei: d.imei || prev.deviceInfo.imei,
-          iccid: d.iccid || prev.deviceInfo.iccid,
+          iccid: d.iccid || rawSim || prev.deviceInfo.iccid,
           firmware: d.cr_version || d.wa_inner_version || prev.deviceInfo.firmware,
           hardware: d.hardware_version || prev.deviceInfo.hardware,
           wanIp: d.wan_ipaddr || prev.deviceInfo.wanIp,
@@ -378,7 +567,12 @@ export default function App() {
     void forwardIfLive('SET_WIFI_SSID1_SETTINGS', {
       ssid: next.ssid,
       m_SSID: next.ssid,
-      AuthMode: next.security === 'WPA3/WPA2-Mixed' ? 'WPA2PSKWPA3SAE' : next.security.replace('/WPA2-PSK', 'WPA2PSK'),
+      AuthMode:
+        next.security === 'WPA3/WPA2-Mixed'
+          ? 'WPA2WPA3'
+          : next.security === 'WPA/WPA2-PSK'
+            ? 'WPAPSKWPA2PSK'
+            : 'WPA2PSK',
       HideSSID: next.hidden ? '1' : '0',
       m_HideSSID: next.hidden ? '1' : '0',
       WPAPSK1_encode: encodeWifiPasswordBase64(next.password),

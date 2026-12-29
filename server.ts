@@ -12,10 +12,11 @@ const app = express();
 app.use(express.json({ limit: '150kb' }));
 
 /**
- * In-memory cookie jar keyed by private router IP so ZTE goform session cookies
- * persist across login, get, sync, and set requests.
+ * In-memory cookie jar & detected protocol keyed by private router IP so
+ * Olax M100 (/reqproc/*) and ZTE (/goform/*) sessions persist across requests.
  */
 const routerCookies = new Map<string, string>();
+const routerProtocol = new Map<string, 'reqproc' | 'goform'>();
 
 function saveSetCookies(ip: string, response: Response): void {
   const getSetCookie = (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
@@ -53,6 +54,7 @@ function buildRouterHeaders(ip: string, isPost = false): Record<string, string> 
   };
   if (isPost) {
     headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+    headers.Origin = `http://${ip}`;
   }
   const cookie = routerCookies.get(ip);
   if (cookie) headers.Cookie = cookie;
@@ -130,6 +132,7 @@ const ALLOWED_GET_CMDS = new Set([
   'sms_data_total',
   'imei',
   'iccid',
+  'sim_iccid',
   'net_select',
   'apn_config',
   'roam_setting_option',
@@ -137,6 +140,9 @@ const ALLOWED_GET_CMDS = new Set([
   'rmnc',
   'lte_ca_pcell_band',
   'lte_ca_scell_band',
+  'sleep_interval',
+  'sta_ip_status',
+  'pbm_capacity_info',
 ]);
 
 const ALLOWED_SET_GOFORMS = new Set([
@@ -202,11 +208,13 @@ const FULL_SYNC_CMDS = [
   'sms_unread_num',
   'imei',
   'iccid',
+  'sim_iccid',
   'cr_version',
   'wa_inner_version',
   'hardware_version',
   'net_select',
   'roam_setting_option',
+  'loginfo',
 ].join(',');
 
 function sha256HexUpper(input: string): string {
@@ -217,10 +225,17 @@ function sha256HexLower(input: string): string {
   return crypto.createHash('sha256').update(input).digest('hex').toLowerCase();
 }
 
-async function fetchRouterGet(ip: string, cmd: string, timeoutMs = 3000): Promise<Record<string, string>> {
-  const url = `http://${ip}/goform/goform_get_cmd_process?isTest=false&cmd=${encodeURIComponent(
-    cmd
-  )}&multi_data=1`;
+async function fetchRouterGetPath(
+  ip: string,
+  endpointPath: string,
+  cmd: string,
+  multiData: boolean,
+  timeoutMs: number
+): Promise<Record<string, unknown>> {
+  const qs = multiData
+    ? `isTest=false&cmd=${encodeURIComponent(cmd)}&multi_data=1`
+    : `isTest=false&cmd=${encodeURIComponent(cmd)}`;
+  const url = `http://${ip}${endpointPath}?${qs}`;
   const response = await fetch(url, {
     method: 'GET',
     headers: buildRouterHeaders(ip, false),
@@ -230,8 +245,76 @@ async function fetchRouterGet(ip: string, cmd: string, timeoutMs = 3000): Promis
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
   }
-  const json = await response.json();
-  return json as Record<string, string>;
+  const text = await response.text();
+  if (text.trim().startsWith('<')) {
+    throw new Error(`HTML_RESPONSE (${endpointPath})`);
+  }
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+async function fetchRouterGet(
+  ip: string,
+  cmd: string,
+  timeoutMs = 3000,
+  multiData = true
+): Promise<Record<string, unknown>> {
+  const preferred = routerProtocol.get(ip);
+  const candidates: Array<{ proto: 'reqproc' | 'goform'; path: string }> =
+    preferred === 'goform'
+      ? [
+          { proto: 'goform', path: '/goform/goform_get_cmd_process' },
+          { proto: 'reqproc', path: '/reqproc/proc_get' },
+        ]
+      : [
+          { proto: 'reqproc', path: '/reqproc/proc_get' },
+          { proto: 'goform', path: '/goform/goform_get_cmd_process' },
+        ];
+
+  let lastErr: unknown;
+  for (const cand of candidates) {
+    try {
+      const json = await fetchRouterGetPath(ip, cand.path, cmd, multiData, timeoutMs);
+      routerProtocol.set(ip, cand.proto);
+      return json;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Router GET failed');
+}
+
+async function postRouterSetPath(
+  ip: string,
+  endpointPath: string,
+  goformId: string,
+  params: Record<string, string | number | boolean>,
+  timeoutMs: number
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  const body = new URLSearchParams();
+  body.set('isTest', 'false');
+  body.set('goformId', goformId);
+  for (const [k, v] of Object.entries(params)) {
+    body.set(k, String(v));
+  }
+  const response = await fetch(`http://${ip}${endpointPath}`, {
+    method: 'POST',
+    headers: buildRouterHeaders(ip, true),
+    body: body.toString(),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  saveSetCookies(ip, response);
+  const text = await response.text();
+  if (response.status === 404 || (text.trim().startsWith('<') && !response.ok)) {
+    throw new Error(`HTTP ${response.status} on ${endpointPath}`);
+  }
+  try {
+    return { status: response.status, data: JSON.parse(text) as Record<string, unknown> };
+  } catch {
+    return {
+      status: response.status,
+      data: { result: response.ok ? 'success' : 'failure', raw: text.slice(0, 120) },
+    };
+  }
 }
 
 async function postRouterSet(
@@ -240,25 +323,29 @@ async function postRouterSet(
   params: Record<string, string | number | boolean>,
   timeoutMs = 4500
 ): Promise<Record<string, unknown>> {
-  const body = new URLSearchParams();
-  body.set('isTest', 'false');
-  body.set('goformId', goformId);
-  for (const [k, v] of Object.entries(params)) {
-    body.set(k, String(v));
+  const preferred = routerProtocol.get(ip);
+  const candidates: Array<{ proto: 'reqproc' | 'goform'; path: string }> =
+    preferred === 'goform'
+      ? [
+          { proto: 'goform', path: '/goform/goform_set_cmd_process' },
+          { proto: 'reqproc', path: '/reqproc/proc_post' },
+        ]
+      : [
+          { proto: 'reqproc', path: '/reqproc/proc_post' },
+          { proto: 'goform', path: '/goform/goform_set_cmd_process' },
+        ];
+
+  let lastErr: unknown;
+  for (const cand of candidates) {
+    try {
+      const res = await postRouterSetPath(ip, cand.path, goformId, params, timeoutMs);
+      routerProtocol.set(ip, cand.proto);
+      return res.data;
+    } catch (err) {
+      lastErr = err;
+    }
   }
-  const response = await fetch(`http://${ip}/goform/goform_set_cmd_process`, {
-    method: 'POST',
-    headers: buildRouterHeaders(ip, true),
-    body: body.toString(),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  saveSetCookies(ip, response);
-  const text = await response.text();
-  try {
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    return { result: response.ok ? 'success' : 'failure', raw: text.slice(0, 120) };
-  }
+  throw lastErr instanceof Error ? lastErr : new Error('Router POST failed');
 }
 
 app.post('/api/router/probe', async (req, res) => {
@@ -272,13 +359,20 @@ app.post('/api/router/probe', async (req, res) => {
     return;
   }
 
+  const cleanIp = ip.trim();
   try {
     const data = await fetchRouterGet(
-      ip.trim(),
-      'network_type,signalbar,battery_value,battery_pers,ppp_status,loginfo',
+      cleanIp,
+      'network_type,network_provider,signalbar,battery_value,battery_pers,ppp_status,loginfo,wa_inner_version,cr_version,sta_count,SSID1',
       2500
     );
-    res.json({ ok: true, ip: ip.trim(), data });
+    res.json({
+      ok: true,
+      ip: cleanIp,
+      protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
+      firmware: String(data.wa_inner_version ?? data.cr_version ?? ''),
+      data,
+    });
   } catch (err) {
     res.status(502).json({
       ok: false,
@@ -301,38 +395,60 @@ app.post('/api/router/login', async (req, res) => {
   const cleanPass = typeof password === 'string' ? password : '';
 
   try {
-    const meta = await fetchRouterGet(cleanIp, 'LD,RD,wa_inner_version,cr_version,loginfo', 2500).catch(
-      () => ({} as Record<string, string>)
-    );
+    const meta = (await fetchRouterGet(
+      cleanIp,
+      'LD,RD,wa_inner_version,cr_version,loginfo',
+      2500
+    ).catch(() => ({}))) as Record<string, string>;
 
-    const attempts: Array<Record<string, string>> = [];
+    const attempts: Array<{ method: string; payload: Record<string, string> }> = [
+      {
+        method: 'base64',
+        payload: {
+          password: Buffer.from(cleanPass, 'utf8').toString('base64'),
+          username: cleanUser,
+        },
+      },
+    ];
     if (meta.LD) {
       const innerUpper = sha256HexUpper(cleanPass);
       attempts.push({
-        password: sha256HexUpper(innerUpper + meta.LD),
-        username: cleanUser,
+        method: 'sha256_ld',
+        payload: {
+          password: sha256HexUpper(innerUpper + meta.LD),
+          username: cleanUser,
+        },
       });
       attempts.push({
-        password: sha256HexLower(sha256HexLower(cleanPass) + meta.LD),
-        username: cleanUser,
+        method: 'sha256_ld_lower',
+        payload: {
+          password: sha256HexLower(sha256HexLower(cleanPass) + meta.LD),
+          username: cleanUser,
+        },
       });
     }
     attempts.push({
-      password: Buffer.from(cleanPass, 'utf8').toString('base64'),
-      username: cleanUser,
-    });
-    attempts.push({
-      password: cleanPass,
-      username: cleanUser,
+      method: 'plain',
+      payload: {
+        password: cleanPass,
+        username: cleanUser,
+      },
     });
 
     let lastResult: Record<string, unknown> = {};
-    for (const payload of attempts) {
-      const result = await postRouterSet(cleanIp, 'LOGIN', payload, 3500);
+    for (const attempt of attempts) {
+      const result = await postRouterSet(cleanIp, 'LOGIN', attempt.payload, 3500);
       lastResult = result;
       const code = String(result.result ?? '');
       if (code === '0' || code === 'success' || code === '4') {
-        res.json({ ok: true, ip: cleanIp, result: code, method: meta.LD ? 'sha256_ld' : 'base64_or_plain' });
+        res.json({
+          ok: true,
+          ip: cleanIp,
+          result: code,
+          method: attempt.method,
+          protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
+          firmware: String(meta.wa_inner_version ?? meta.cr_version ?? ''),
+        });
         return;
       }
     }
@@ -360,9 +476,20 @@ app.post('/api/router/sync', async (req, res) => {
     res.status(400).json({ ok: false, error: 'INVALID_IP' });
     return;
   }
+  const cleanIp = ip.trim();
   try {
-    const data = await fetchRouterGet(ip.trim(), FULL_SYNC_CMDS, 3500);
-    res.json({ ok: true, data });
+    const [data, stationPayload] = await Promise.all([
+      fetchRouterGet(cleanIp, FULL_SYNC_CMDS, 3500),
+      fetchRouterGet(cleanIp, 'station_list', 3000, false).catch(() => ({})),
+    ]);
+    const rawStations = (stationPayload as Record<string, unknown>).station_list;
+    const stations = Array.isArray(rawStations) ? rawStations : undefined;
+    res.json({
+      ok: true,
+      protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
+      data,
+      stations,
+    });
   } catch (err) {
     res.status(502).json({
       ok: false,
@@ -427,6 +554,16 @@ app.post('/api/router/set', async (req, res) => {
 
   try {
     const data = await postRouterSet(ip.trim(), goformId, safeParams, 4500);
+    const code = String(data.result ?? '');
+    const rejected = code === '1' || code === 'failure' || code === '2' || code === 'error';
+    if (rejected) {
+      res.status(200).json({
+        ok: false,
+        error: code === '1' ? 'AUTH_OR_REJECTED' : 'ROUTER_REJECTED',
+        data,
+      });
+      return;
+    }
     res.json({ ok: true, data });
   } catch (err) {
     res.status(502).json({

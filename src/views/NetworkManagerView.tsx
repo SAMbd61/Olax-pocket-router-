@@ -189,19 +189,26 @@ export function NetworkManagerView({
         mode: 'live',
         lastProbeStatus: 'ok',
         lastProbeMessage: isBn
-          ? `${cleanIp} রাউটারে সফলভাবে লগইন হয়েছে (${login.method})।`
-          : `Authenticated to ${cleanIp} (${login.method}).`,
+          ? `${cleanIp} রাউটারে সফলভাবে লগইন হয়েছে (${login.protocol ?? 'reqproc'} · ${login.method}${login.firmware ? ` · ${login.firmware}` : ''})।`
+          : `Authenticated to ${cleanIp} (${login.protocol ?? 'reqproc'} · ${login.method}).`,
       });
       await onSyncLiveRouter();
       onNotify(isBn ? 'লাইভ Olax M100 সংযুক্ত ও সিঙ্ক হয়েছে!' : 'Live Olax M100 connected & synced!');
     } else {
+      // Read-only telemetry works on M100 /reqproc/proc_get even before admin login
       onUpdateConnection({
+        mode: 'live',
         lastProbeStatus: 'error',
-        lastProbeMessage:
-          login.message ||
-          (isBn ? 'রাউটার পাওয়া গেছে কিন্তু লগইন ব্যর্থ হয়েছে।' : 'Router found, login failed.'),
+        lastProbeMessage: isBn
+          ? `রাউটার পাওয়া গেছে (${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''}) এবং লাইভ স্ট্যাটাস সিঙ্ক হয়েছে। তবে সেটিংস পরিবর্তন করতে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।`
+          : `Router found (${probe.protocol ?? 'reqproc'}) and live status synced. Enter the correct admin password to change settings.`,
       });
-      onNotify(isBn ? 'অ্যাডমিন পাসওয়ার্ড সঠিক নয়।' : 'Incorrect admin password.');
+      await onSyncLiveRouter();
+      onNotify(
+        isBn
+          ? 'লাইভ স্ট্যাটাস সিঙ্ক হয়েছে! সেটিংস পরিবর্তনে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।'
+          : 'Live status synced! Enter correct admin password for write controls.'
+      );
     }
   };
 
@@ -231,12 +238,12 @@ export function NetworkManagerView({
     const probe = ipOk ? await probeRouter(ipDraft.trim()) : { ok: false, message: 'Invalid IP' };
     items.push({
       id: 'probe',
-      label: isBn ? 'সরাসরি রাউটার সংযোগ (Proxy Probe)' : 'Router Reachability Probe',
+      label: isBn ? 'সরাসরি রাউটার সংযোগ (Olax M100 API)' : 'Router Reachability Probe',
       status: probe.ok ? 'pass' : 'warn',
       detail: probe.ok
         ? isBn
-          ? 'রাউটারের goform API সরাসরি সাড়া দিয়েছে!'
-          : 'Router goform API responded directly!'
+          ? `রাউটার সাড়া দিয়েছে! (${'protocol' in probe && probe.protocol ? probe.protocol : 'reqproc'}${'firmware' in probe && probe.firmware ? ` · ${probe.firmware}` : ''})`
+          : `Router responded directly! (${'protocol' in probe && probe.protocol ? probe.protocol : 'reqproc'})`
         : isBn
           ? 'এই ক্লাউড প্রিভিউ সার্ভার আপনার লোকাল 192.168.x.x Wi-Fi নেটওয়ার্কে নেই। সব UI সেটিং এখানে কাজ করবে; আসল হার্ডওয়্যারে কমান্ড পাঠাতে পিসি/Termux-এ লোকালে `npm run dev` চালান।'
           : 'Cloud preview server is outside your 192.168.x.x Wi-Fi LAN. UI settings work here; run locally (`npm run dev`) on Olax Wi-Fi for direct hardware control.',
