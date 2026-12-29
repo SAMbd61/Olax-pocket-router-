@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
+  LogOut,
   Moon,
   RefreshCw,
   RotateCw,
@@ -33,6 +34,7 @@ import {
   encodeWifiPasswordBase64,
 } from './utils/lteBands';
 import { HomeHubView } from './views/HomeHubView';
+import { RouterLoginGate } from './components/RouterLoginGate';
 import { NetworkManagerView } from './views/NetworkManagerView';
 import { WifiView } from './views/WifiView';
 import { ControlsView } from './views/ControlsView';
@@ -258,6 +260,13 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [rebooting, setRebooting] = useState(false);
   const [rebootProgress, setRebootProgress] = useState(0);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('olax_session_auth') === '1';
+    } catch {
+      return false;
+    }
+  });
   const lastWifiSaveAtRef = useRef<number>(0);
   const isSyncingRef = useRef<boolean>(false);
   const consecutiveSyncFailRef = useRef<number>(0);
@@ -298,16 +307,16 @@ export default function App() {
     document.documentElement.lang = state.language;
   }, [state.theme, state.language]);
 
-  // Real 5s live polling from Olax M100 router (only when running locally / on LAN)
+  // Real 5s live polling from Olax router (only when authenticated & running locally / on LAN)
   useEffect(() => {
-    if (rebooting || !isLocalOrLanHost()) return;
+    if (!isAuthenticated || rebooting || !isLocalOrLanHost()) return;
     const liveTimer = window.setInterval(() => {
       if (isSyncingRef.current) return;
       void syncFromLiveRouter();
     }, 5000);
     return () => window.clearInterval(liveTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rebooting, state.connection.gatewayIp]);
+  }, [isAuthenticated, rebooting, state.connection.gatewayIp]);
 
   // Auto-detect real Olax M100 when running locally (e.g. Termux / PC on router Wi-Fi)
   const connectLiveNow = async (showFeedback: boolean) => {
@@ -400,7 +409,8 @@ export default function App() {
 
   useEffect(() => {
     if (!isLocalOrLanHost()) return;
-    void connectLiveNow(true);
+    // Pre-detect router IP & model silently; dashboard still stays locked until password login
+    void connectLiveNow(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -962,6 +972,71 @@ export default function App() {
     data: { bn: 'ডেটা ব্যবহার ও লিমিট', en: 'Usage & Limits' },
   };
 
+  const handleLogout = () => {
+    try {
+      sessionStorage.removeItem('olax_session_auth');
+    } catch {
+      // Ignore storage errors
+    }
+    setIsAuthenticated(false);
+    setActiveTab('home');
+    notify(isBn ? 'লগআউট হয়েছে' : 'Logged out');
+  };
+
+  if (!isAuthenticated) {
+    return (
+      <div className="olax-canvas relative min-h-screen text-slate-900 dark:text-slate-100">
+        <MatrixBackground theme={state.theme} />
+        <RouterLoginGate
+          gatewayIp={state.connection.gatewayIp}
+          detectedModel={state.deviceInfo.model}
+          language={state.language}
+          theme={state.theme}
+          isLocalHost={isLocalOrLanHost()}
+          onToggleLanguage={() =>
+            setState((p) => ({ ...p, language: p.language === 'bn' ? 'en' : 'bn' }))
+          }
+          onToggleTheme={() =>
+            setState((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))
+          }
+          onAuthenticated={({ ip, model, protocol, firmware, password }) => {
+            try {
+              sessionStorage.setItem('olax_session_auth', '1');
+            } catch {
+              // Ignore storage errors
+            }
+            setState((prev) => ({
+              ...prev,
+              deviceInfo: {
+                ...prev.deviceInfo,
+                model: model || prev.deviceInfo.model,
+                firmware: firmware || prev.deviceInfo.firmware,
+              },
+              connection: {
+                ...prev.connection,
+                gatewayIp: ip,
+                adminPassword: password,
+                mode: 'live',
+                lastProbeStatus: 'ok',
+                lastProbeMessage:
+                  prev.language === 'bn'
+                    ? `${ip} (${model || prev.deviceInfo.model}) লগইন সফল (${protocol ?? 'reqproc'})।`
+                    : `Authenticated to ${ip} (${model || prev.deviceInfo.model}).`,
+              },
+            }));
+            setIsAuthenticated(true);
+            void syncFromLiveRouter(ip, true);
+            notify(
+              isBn
+                ? `${model || 'Olax রাউটার'}-এ সফলভাবে লগইন হয়েছে!`
+                : `Logged in to ${model || 'Olax Router'}!`
+            );
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="olax-canvas relative min-h-screen text-slate-900 dark:text-slate-100">
       <MatrixBackground theme={state.theme} />
@@ -1015,6 +1090,15 @@ export default function App() {
               className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
             >
               <RefreshCw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label={isBn ? 'লগআউট' : 'Logout'}
+              title={isBn ? 'লগআউট' : 'Logout'}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-rose-500/40"
+            >
+              <LogOut className="h-4 w-4" />
             </button>
           </div>
         </div>
