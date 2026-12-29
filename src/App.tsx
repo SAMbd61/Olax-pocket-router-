@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   Moon,
@@ -216,6 +216,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [rebooting, setRebooting] = useState(false);
   const [rebootProgress, setRebootProgress] = useState(0);
+  const lastWifiSaveAtRef = useRef<number>(0);
 
   const isBn = state.language === 'bn';
   const notify = (msg: string) => setToast(msg);
@@ -440,6 +441,8 @@ export default function App() {
               ? 'auto'
               : prev.networkMode;
 
+      const withinWifiGrace = Date.now() - lastWifiSaveAtRef.current < 12000;
+
       return {
         ...prev,
         carrier: d.network_provider || prev.carrier,
@@ -491,20 +494,22 @@ export default function App() {
             ? [...prev.speed.historyUp.slice(1), nextUp]
             : prev.speed.historyUp,
         },
-        wifi: {
-          ...prev.wifi,
-          '2.4ghz': {
-            ...prev.wifi['2.4ghz'],
-            ssid: d.SSID1 || prev.wifi['2.4ghz'].ssid,
-            hidden: d.HideSSID ? d.HideSSID === '1' : prev.wifi['2.4ghz'].hidden,
-            security: mappedAuth ?? prev.wifi['2.4ghz'].security,
-            maxUsers: Number(d.MAX_Access_num) || prev.wifi['2.4ghz'].maxUsers,
-            channel:
-              d.Channel === '0'
-                ? 'auto'
-                : d.Channel || prev.wifi['2.4ghz'].channel,
-          },
-        },
+        wifi: withinWifiGrace
+          ? prev.wifi
+          : {
+              ...prev.wifi,
+              '2.4ghz': {
+                ...prev.wifi['2.4ghz'],
+                ssid: d.SSID1 || prev.wifi['2.4ghz'].ssid,
+                hidden: d.HideSSID ? d.HideSSID === '1' : prev.wifi['2.4ghz'].hidden,
+                security: mappedAuth ?? prev.wifi['2.4ghz'].security,
+                maxUsers: Number(d.MAX_Access_num) || prev.wifi['2.4ghz'].maxUsers,
+                channel:
+                  d.Channel === '0'
+                    ? 'auto'
+                    : d.Channel || prev.wifi['2.4ghz'].channel,
+              },
+            },
         devices: liveStations
           ? mapRouterStations(liveStations, prev.devices)
           : prev.devices,
@@ -596,6 +601,7 @@ export default function App() {
   };
 
   const handleSaveWifiBand = (band: WifiBandKey, next: WifiBandConfig) => {
+    lastWifiSaveAtRef.current = Date.now();
     setState((prev) => ({
       ...prev,
       wifi: { ...prev.wifi, [band]: next },

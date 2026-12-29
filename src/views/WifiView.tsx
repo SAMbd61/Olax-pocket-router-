@@ -50,12 +50,16 @@ export function WifiView({
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    setDraft(state.wifi[selectedBand]);
-  }, [state.wifi, selectedBand]);
+    if (editingPanel === 'none') {
+      setDraft(state.wifi[selectedBand]);
+    }
+  }, [state.wifi, selectedBand, editingPanel]);
 
   useEffect(() => {
-    setSimDraft(state.simPhoneNumber);
-  }, [state.simPhoneNumber]);
+    if (editingPanel !== 'sim') {
+      setSimDraft(state.simPhoneNumber);
+    }
+  }, [state.simPhoneNumber, editingPanel]);
 
   const switchBand = (band: WifiBandKey) => {
     setSelectedBand(band);

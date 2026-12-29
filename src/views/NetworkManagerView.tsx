@@ -87,10 +87,17 @@ export function NetworkManagerView({
   const [passDraft, setPassDraft] = useState(state.connection.adminPassword);
 
   useEffect(() => {
-    setIpDraft(state.connection.gatewayIp);
-    setUserDraft(state.connection.adminUsername);
-    setPassDraft(state.connection.adminPassword);
-  }, [state.connection.gatewayIp, state.connection.adminUsername, state.connection.adminPassword]);
+    if (activeModal !== 'password') {
+      setIpDraft(state.connection.gatewayIp);
+      setUserDraft(state.connection.adminUsername);
+      setPassDraft(state.connection.adminPassword);
+    }
+  }, [
+    state.connection.gatewayIp,
+    state.connection.adminUsername,
+    state.connection.adminPassword,
+    activeModal,
+  ]);
 
   const formatSleep = (val: SleepTimerOption) => {
     const found = SLEEP_OPTIONS.find((o) => o.id === val);
