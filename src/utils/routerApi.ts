@@ -95,11 +95,32 @@ export async function syncRouterStatus(
   }
 }
 
+export async function checkRouterSession(
+  ip: string
+): Promise<{ ok: boolean; hasSession: boolean }> {
+  try {
+    const res = await fetch('/api/router/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip.trim() }),
+    });
+    return (await res.json()) as { ok: boolean; hasSession: boolean };
+  } catch {
+    return { ok: false, hasSession: false };
+  }
+}
+
 export async function routerSetCommand(
   ip: string,
   goformId: string,
   params: Record<string, string | number | boolean>
-): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; detail?: string }> {
+): Promise<{
+  ok: boolean;
+  data?: Record<string, unknown>;
+  error?: string;
+  detail?: string;
+  sessionMissing?: boolean;
+}> {
   try {
     const res = await fetch('/api/router/set', {
       method: 'POST',

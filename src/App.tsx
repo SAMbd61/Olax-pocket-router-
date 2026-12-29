@@ -24,6 +24,7 @@ import {
   INITIAL_ROUTER_STATE,
 } from './data/presets';
 import {
+  checkRouterSession,
   probeRouter,
   RawRouterStation,
   routerSetCommand,
@@ -371,6 +372,20 @@ export default function App() {
     const switchedIp = activeIp !== targetIp;
     const detectedModel = probe.model || state.deviceInfo.model || 'Olax Router';
     consecutiveSyncFailRef.current = 0;
+
+    // If Chrome kept sessionStorage auth across a Termux server restart, prompt login cleanly
+    if (isAuthenticated && localRuntime) {
+      const sess = await checkRouterSession(activeIp);
+      if (sess.ok && !sess.hasSession) {
+        try {
+          sessionStorage.removeItem('olax_session_auth');
+        } catch {
+          // Ignore storage errors
+        }
+        setIsAuthenticated(false);
+      }
+    }
+
     setState((prev) => ({
       ...prev,
       deviceInfo: {
@@ -418,7 +433,13 @@ export default function App() {
     goformId: string,
     params: Record<string, string | number | boolean>,
     silentError = false
-  ): Promise<{ ok: boolean; error?: string; detail?: string; data?: Record<string, unknown> }> => {
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    detail?: string;
+    sessionMissing?: boolean;
+    data?: Record<string, unknown>;
+  }> => {
     if (state.connection.mode !== 'live') return { ok: true };
     const res = await routerSetCommand(state.connection.gatewayIp, goformId, params);
     if (!res.ok && !silentError) {
@@ -750,7 +771,8 @@ export default function App() {
       return;
     }
 
-    // Exact Olax M100 com.js field mapping
+    const prevBandState = state.wifi[band];
+    // Exact Olax M100 / multi-model ZTE Demo-Webs field mapping
     const encodedPass = encodeWifiPasswordBase64(next.password);
     const authMode =
       next.security === 'WPA3/WPA2-Mixed'
@@ -760,29 +782,43 @@ export default function App() {
           : 'WPA2PSK';
     const defaultCipher = authMode === 'WPAPSKWPA2PSK' ? 'TKIPAES' : 'CCMP';
 
-    const buildSsid1Payload = (cipherVal: string, encodePass: boolean) => ({
-      ssid: next.ssid,
-      broadcastSsidEnabled: next.hidden ? '1' : '0',
-      MAX_Access_num: String(next.maxUsers),
-      security_mode: authMode,
-      cipher: cipherVal,
-      security_shared_mode: cipherVal,
-      NoForwarding: '0',
-      show_qrcode_flag: '1',
-      passphrase: encodePass ? encodedPass : next.password,
-    });
-
-    const buildSsid2Payload = (cipherVal: string, encodePass: boolean) => ({
-      m_SSID: next.ssid,
-      m_HideSSID: next.hidden ? '1' : '0',
-      m_MAX_Access_num: String(next.maxUsers),
-      m_AuthMode: authMode,
-      cipher: cipherVal,
-      m_NoForwarding: '0',
-      m_show_qrcode_flag: '1',
-      security_shared_mode: cipherVal,
-      m_passphrase: encodePass ? encodedPass : next.password,
-    });
+    const buildBandPayload = (
+      mode: string,
+      cipherVal: string,
+      encodePass: boolean,
+      extra?: Record<string, string>
+    ): Record<string, string | number | boolean> => {
+      const passVal = encodePass ? encodedPass : next.password;
+      if (band === '5.8ghz') {
+        return {
+          m_SSID: next.ssid,
+          m_HideSSID: next.hidden ? '1' : '0',
+          m_MAX_Access_num: String(next.maxUsers),
+          m_AuthMode: mode,
+          cipher: cipherVal,
+          security_shared_mode: cipherVal,
+          m_NoForwarding: '0',
+          m_show_qrcode_flag: '1',
+          m_passphrase: passVal,
+          m_WPAPSK1_encode: encodedPass,
+          ...(extra ?? {}),
+        };
+      }
+      return {
+        ssid: next.ssid,
+        broadcastSsidEnabled: next.hidden ? '1' : '0',
+        MAX_Access_num: String(next.maxUsers),
+        AuthMode: mode,
+        security_mode: mode,
+        cipher: cipherVal,
+        security_shared_mode: cipherVal,
+        NoForwarding: '0',
+        show_qrcode_flag: '1',
+        passphrase: passVal,
+        WPAPSK1_encode: encodedPass,
+        ...(extra ?? {}),
+      };
+    };
 
     const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -794,52 +830,70 @@ export default function App() {
         wifi: { ...prev.wifi, [band]: next },
       }));
 
-      const targetGoform =
+      const primaryGoform =
         band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
-      const buildPayload = band === '5.8ghz' ? buildSsid2Payload : buildSsid1Payload;
+      const altSecGoform =
+        band === '5.8ghz' ? 'SET_WIFI_SSID2_SECURITY_INFO' : 'SET_WIFI_SSID1_SECURITY_INFO';
+      const altCipher = defaultCipher === 'CCMP' ? 'TKIPAES' : 'CCMP';
 
-      let res = await forwardIfLive(targetGoform, buildPayload(defaultCipher, true), true);
-      if (!res.ok && res.error === 'ROUTER_REJECTED') {
-        const altCipher = defaultCipher === 'CCMP' ? 'TKIPAES' : 'CCMP';
-        res = await forwardIfLive(targetGoform, buildPayload(altCipher, true), true);
+      const attempts: Array<{ cmd: string; payload: Record<string, string | number | boolean> }> = [
+        { cmd: primaryGoform, payload: buildBandPayload(authMode, defaultCipher, true) },
+        { cmd: primaryGoform, payload: buildBandPayload(authMode, altCipher, true) },
+        { cmd: primaryGoform, payload: buildBandPayload(authMode, defaultCipher, false) },
+        {
+          cmd: primaryGoform,
+          payload: buildBandPayload(authMode, defaultCipher, true, {
+            EncrypType: defaultCipher === 'CCMP' ? 'AES' : 'TKIPAES',
+            WPAPSK1: next.password,
+          }),
+        },
+      ];
+      if (authMode === 'WPA2WPA3') {
+        attempts.push({
+          cmd: primaryGoform,
+          payload: buildBandPayload('WPA2PSK', 'CCMP', true),
+        });
       }
-      if (!res.ok && res.error === 'ROUTER_REJECTED') {
-        res = await forwardIfLive(targetGoform, buildPayload(defaultCipher, false), true);
+      attempts.push(
+        { cmd: 'SET_WIFI_SECURITY_INFO', payload: buildBandPayload(authMode, defaultCipher, true) },
+        { cmd: altSecGoform, payload: buildBandPayload(authMode, defaultCipher, true) },
+        { cmd: 'SET_SSID_SETTINGS', payload: buildBandPayload(authMode, defaultCipher, true) }
+      );
+
+      let res: {
+        ok: boolean;
+        error?: string;
+        detail?: string;
+        sessionMissing?: boolean;
+        data?: Record<string, unknown>;
+      } = { ok: false };
+      let succeededCmd = primaryGoform;
+
+      for (const attempt of attempts) {
+        res = await forwardIfLive(attempt.cmd, attempt.payload, true);
+        if (res.ok) {
+          succeededCmd = attempt.cmd;
+          break;
+        }
+        // Stop immediately on network unreachable or missing server session
+        if (res.sessionMissing || (res.error !== 'ROUTER_REJECTED' && res.error !== 'AUTH_OR_REJECTED')) {
+          break;
+        }
       }
 
       if (res.ok) {
-        // 1. Sequentially commit security/passphrase & SSID table so PSK/SSID update right away
-        await pause(250);
-        const secParams: Record<string, string | number | boolean> =
-          band === '5.8ghz'
-            ? {
-                m_SSID: next.ssid,
-                m_HideSSID: next.hidden ? '1' : '0',
-                m_AuthMode: authMode,
-                cipher: defaultCipher,
-                security_shared_mode: defaultCipher,
-                m_MAX_Access_num: String(next.maxUsers),
-                m_passphrase: encodedPass,
-                m_WPAPSK1_encode: encodedPass,
-              }
-            : {
-                ssid: next.ssid,
-                broadcastSsidEnabled: next.hidden ? '1' : '0',
-                AuthMode: authMode,
-                security_mode: authMode,
-                cipher: defaultCipher,
-                security_shared_mode: defaultCipher,
-                MAX_Access_num: String(next.maxUsers),
-                passphrase: encodedPass,
-                WPAPSK1_encode: encodedPass,
-              };
-        const secRes = await forwardIfLive('SET_WIFI_SECURITY_INFO', secParams, true);
-        if (!secRes.ok && secRes.error === 'ROUTER_REJECTED') {
-          await forwardIfLive(
-            band === '5.8ghz' ? 'SET_WIFI_SSID2_SECURITY_INFO' : 'SET_WIFI_SSID1_SECURITY_INFO',
-            secParams,
+        // 1. If primary goform succeeded, also commit security/passphrase table for instant PSK sync
+        if (succeededCmd === primaryGoform) {
+          await pause(250);
+          const secParams = buildBandPayload(
+            authMode === 'WPA2WPA3' ? 'WPA2PSK' : authMode,
+            defaultCipher,
             true
           );
+          const secRes = await forwardIfLive('SET_WIFI_SECURITY_INFO', secParams, true);
+          if (!secRes.ok && secRes.error === 'ROUTER_REJECTED') {
+            await forwardIfLive(altSecGoform, secParams, true);
+          }
         }
 
         // 2. Await SET_WIFI_INFO sequentially (triggers live wireless radio apply on Demo-Webs)
@@ -876,7 +930,6 @@ export default function App() {
         ];
         for (const [cmd, payload] of reloadCandidates) {
           const reloadRes = await forwardIfLive(cmd, payload, true);
-          // Stop if accepted OR if connection dropped (radio is already restarting)
           if (reloadRes.ok || reloadRes.error !== 'ROUTER_REJECTED') {
             break;
           }
@@ -889,6 +942,28 @@ export default function App() {
             : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved and applied. Reconnect using the new name/password.`
         );
       } else {
+        // Revert optimistic UI state so the user always sees the true router configuration
+        lastWifiSaveAtRef.current = 0;
+        setState((prev) => ({
+          ...prev,
+          wifi: { ...prev.wifi, [band]: prevBandState },
+        }));
+
+        if (res.sessionMissing) {
+          try {
+            sessionStorage.removeItem('olax_session_auth');
+          } catch {
+            // Ignore storage errors
+          }
+          setIsAuthenticated(false);
+          notify(
+            isBn
+              ? 'রাউটার সেশন শেষ হয়ে গেছে — অনুগ্রহ করে অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
+              : 'Router session expired — please sign in again with your admin password.'
+          );
+          return;
+        }
+
         const rawCode =
           res.data?.result !== undefined
             ? `result=${String(res.data.result)}`
@@ -1040,6 +1115,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    void routerSetCommand(state.connection.gatewayIp, 'LOGOUT', {});
     try {
       sessionStorage.removeItem('olax_session_auth');
     } catch {

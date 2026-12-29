@@ -19,6 +19,7 @@ app.use(express.json({ limit: '150kb' }));
  */
 const routerCookies = new Map<string, string>();
 const routerProtocol = new Map<string, 'reqproc' | 'goform'>();
+const routerLastAuth = new Map<string, { username: string; password: string }>();
 
 function saveSetCookiesFromNode(ip: string, rawList: string[] | string | undefined): void {
   if (!rawList) return;
@@ -349,6 +350,105 @@ function md5HexLower(input: string): string {
   return crypto.createHash('md5').update(input).digest('hex').toLowerCase();
 }
 
+function computeAdToken(meta: Record<string, unknown>, algo: 'md5' | 'sha256'): string | null {
+  const rd = String(meta.RD ?? '').trim();
+  if (!rd) return null;
+  const ver = `${String(meta.wa_inner_version ?? '').trim()}${String(meta.cr_version ?? '').trim()}`;
+  if (algo === 'md5') {
+    return md5HexLower(md5HexLower(ver) + rd);
+  }
+  return sha256HexUpper(sha256HexUpper(ver) + rd);
+}
+
+async function tryLoginRouter(
+  cleanIp: string,
+  cleanUser: string,
+  cleanPass: string
+): Promise<{
+  ok: boolean;
+  result?: string;
+  method?: string;
+  model: string;
+  firmware: string;
+  lastResult: Record<string, unknown>;
+}> {
+  const meta = (await fetchRouterGet(
+    cleanIp,
+    'LD,RD,AD,wa_inner_version,cr_version,hardware_version,model_name,device_name,product_type,loginfo',
+    2500
+  ).catch(() => ({}))) as Record<string, string>;
+
+  const model = detectOlaxModel(meta);
+  const firmware = String(meta.wa_inner_version ?? meta.cr_version ?? '');
+
+  if (String(meta.loginfo ?? '').toLowerCase() === 'ok' && !cleanPass) {
+    routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
+    return { ok: true, result: 'already_logged_in', method: 'session', model, firmware, lastResult: {} };
+  }
+
+  const attempts: Array<{ method: string; payload: Record<string, string> }> = [
+    {
+      method: 'base64',
+      payload: { password: Buffer.from(cleanPass, 'utf8').toString('base64') },
+    },
+    {
+      method: 'plain',
+      payload: { password: cleanPass },
+    },
+    {
+      method: 'base64_with_user',
+      payload: {
+        password: Buffer.from(cleanPass, 'utf8').toString('base64'),
+        username: cleanUser,
+      },
+    },
+  ];
+  if (meta.LD) {
+    attempts.push({
+      method: 'sha256_ld',
+      payload: { password: sha256HexUpper(sha256HexUpper(cleanPass) + meta.LD) },
+    });
+    attempts.push({
+      method: 'sha256_ld_lower',
+      payload: { password: sha256HexLower(sha256HexLower(cleanPass) + meta.LD) },
+    });
+    attempts.push({
+      method: 'md5_ld',
+      payload: { password: md5HexLower(md5HexLower(cleanPass) + meta.LD) },
+    });
+  }
+  const token = meta.AD || meta.RD;
+  if (token) {
+    attempts.push({
+      method: 'sha256_ad',
+      payload: {
+        AD: sha256HexUpper(sha256HexUpper(cleanPass) + token),
+        password: sha256HexUpper(sha256HexUpper(cleanPass) + token),
+      },
+    });
+  }
+  attempts.push({
+    method: 'md5',
+    payload: { password: md5HexLower(cleanPass) },
+  });
+  attempts.push({
+    method: 'plain_with_user',
+    payload: { password: cleanPass, username: cleanUser },
+  });
+
+  let lastResult: Record<string, unknown> = {};
+  for (const attempt of attempts) {
+    const result = await postRouterSet(cleanIp, 'LOGIN', attempt.payload, 3500);
+    lastResult = result;
+    const code = String(result.result ?? '');
+    if (code === '0' || code === 'success' || code === '4') {
+      routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
+      return { ok: true, result: code, method: attempt.method, model, firmware, lastResult };
+    }
+  }
+  return { ok: false, model, firmware, lastResult };
+}
+
 function detectOlaxModel(data: Record<string, unknown>): string {
   const direct = String(
     data.model_name ?? data.device_name ?? data.product_type ?? ''
@@ -616,6 +716,19 @@ app.post('/api/router/probe', async (req, res) => {
   });
 });
 
+app.post('/api/router/session', (req, res) => {
+  const { ip } = req.body ?? {};
+  if (!isValidPrivateRouterIp(ip)) {
+    res.status(400).json({ ok: false, hasSession: false, error: 'INVALID_IP' });
+    return;
+  }
+  const cleanIp = ip.trim();
+  res.json({
+    ok: true,
+    hasSession: routerCookies.has(cleanIp) || routerLastAuth.has(cleanIp),
+  });
+});
+
 app.post('/api/router/login', async (req, res) => {
   const { ip, username, password } = req.body ?? {};
   if (!isValidPrivateRouterIp(ip)) {
@@ -627,118 +740,25 @@ app.post('/api/router/login', async (req, res) => {
   const cleanPass = typeof password === 'string' ? password : '';
 
   try {
-    const meta = (await fetchRouterGet(
-      cleanIp,
-      'LD,RD,AD,wa_inner_version,cr_version,hardware_version,model_name,device_name,product_type,loginfo',
-      2500
-    ).catch(() => ({}))) as Record<string, string>;
-
-    const model = detectOlaxModel(meta);
-
-    // Some Olax models allow open sessions or stay authenticated
-    if (String(meta.loginfo ?? '').toLowerCase() === 'ok' && !cleanPass) {
+    const auth = await tryLoginRouter(cleanIp, cleanUser, cleanPass);
+    if (auth.ok) {
       res.json({
         ok: true,
         ip: cleanIp,
-        result: 'already_logged_in',
-        method: 'session',
-        model,
+        result: auth.result,
+        method: auth.method,
+        model: auth.model,
         protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
-        firmware: String(meta.wa_inner_version ?? meta.cr_version ?? ''),
+        firmware: auth.firmware,
       });
       return;
-    }
-
-    const attempts: Array<{ method: string; payload: Record<string, string> }> = [
-      {
-        // Exact Olax M100 / modern Demo-Webs format: Base64 password only
-        method: 'base64',
-        payload: {
-          password: Buffer.from(cleanPass, 'utf8').toString('base64'),
-        },
-      },
-      {
-        method: 'plain',
-        payload: {
-          password: cleanPass,
-        },
-      },
-      {
-        method: 'base64_with_user',
-        payload: {
-          password: Buffer.from(cleanPass, 'utf8').toString('base64'),
-          username: cleanUser,
-        },
-      },
-    ];
-    if (meta.LD) {
-      attempts.push({
-        method: 'sha256_ld',
-        payload: {
-          password: sha256HexUpper(sha256HexUpper(cleanPass) + meta.LD),
-        },
-      });
-      attempts.push({
-        method: 'sha256_ld_lower',
-        payload: {
-          password: sha256HexLower(sha256HexLower(cleanPass) + meta.LD),
-        },
-      });
-      attempts.push({
-        method: 'md5_ld',
-        payload: {
-          password: md5HexLower(md5HexLower(cleanPass) + meta.LD),
-        },
-      });
-    }
-    const token = meta.AD || meta.RD;
-    if (token) {
-      attempts.push({
-        method: 'sha256_ad',
-        payload: {
-          AD: sha256HexUpper(sha256HexUpper(cleanPass) + token),
-          password: sha256HexUpper(sha256HexUpper(cleanPass) + token),
-        },
-      });
-    }
-    attempts.push({
-      method: 'md5',
-      payload: {
-        password: md5HexLower(cleanPass),
-      },
-    });
-    attempts.push({
-      method: 'plain_with_user',
-      payload: {
-        password: cleanPass,
-        username: cleanUser,
-      },
-    });
-
-    let lastResult: Record<string, unknown> = {};
-    for (const attempt of attempts) {
-      const result = await postRouterSet(cleanIp, 'LOGIN', attempt.payload, 3500);
-      lastResult = result;
-      const code = String(result.result ?? '');
-      if (code === '0' || code === 'success' || code === '4') {
-        res.json({
-          ok: true,
-          ip: cleanIp,
-          result: code,
-          method: attempt.method,
-          model,
-          protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
-          firmware: String(meta.wa_inner_version ?? meta.cr_version ?? ''),
-        });
-        return;
-      }
     }
 
     res.status(401).json({
       ok: false,
       error: 'AUTH_FAILED',
-      result: lastResult,
-      model,
+      result: auth.lastResult,
+      model: auth.model,
       message: 'লগইন ব্যর্থ হয়েছে। সঠিক অ্যাডমিন পাসওয়ার্ড দিয়ে আবার চেষ্টা করুন।',
     });
   } catch (err) {
@@ -846,15 +866,71 @@ app.post('/api/router/set', async (req, res) => {
     }
   }
 
+  const cleanIp = ip.trim();
+  const isRejectedCode = (code: string) =>
+    code === '1' || code === 'failure' || code === '2' || code === 'error';
+
   try {
-    const data = await postRouterSet(ip.trim(), goformId, safeParams, 8000);
-    const code = String(data.result ?? '');
-    const rejected = code === '1' || code === 'failure' || code === '2' || code === 'error';
-    if (rejected) {
+    if (goformId === 'LOGOUT') {
+      const data = await postRouterSet(cleanIp, goformId, safeParams, 4000).catch(() => ({
+        result: 'success',
+      }));
+      routerCookies.delete(cleanIp);
+      routerLastAuth.delete(cleanIp);
+      res.json({ ok: true, data });
+      return;
+    }
+
+    let data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
+    let code = String(data.result ?? '');
+
+    if (isRejectedCode(code) && goformId !== 'LOGIN') {
+      // 1. If session expired on router, silently re-login once using in-memory session credentials
+      const cachedAuth = routerLastAuth.get(cleanIp);
+      if (cachedAuth) {
+        const metaCheck = (await fetchRouterGet(cleanIp, 'loginfo', 1800).catch(() => ({}))) as Record<
+          string,
+          string
+        >;
+        const loggedIn = String(metaCheck.loginfo ?? '').toLowerCase() === 'ok';
+        if (!loggedIn || !routerCookies.has(cleanIp)) {
+          const reAuth = await tryLoginRouter(
+            cleanIp,
+            cachedAuth.username,
+            cachedAuth.password
+          ).catch(() => null);
+          if (reAuth?.ok) {
+            data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
+            code = String(data.result ?? '');
+          }
+        }
+      }
+
+      // 2. Retry with ZTE/Olax anti-CSRF AD token if firmware requires it
+      if (isRejectedCode(code) && !('AD' in safeParams)) {
+        const metaAd = await fetchRouterGet(cleanIp, 'RD,wa_inner_version,cr_version', 2000).catch(
+          () => ({})
+        );
+        for (const algo of ['md5', 'sha256'] as const) {
+          const adToken = computeAdToken(metaAd, algo);
+          if (!adToken) break;
+          data = await postRouterSet(cleanIp, goformId, { ...safeParams, AD: adToken }, 8000);
+          code = String(data.result ?? '');
+          if (!isRejectedCode(code)) break;
+        }
+      }
+    }
+
+    if (isRejectedCode(code)) {
+      const sessionMissing = !routerCookies.has(cleanIp) && !routerLastAuth.has(cleanIp);
+      console.warn(
+        `[router/set] ${goformId} rejected: result=${code} sessionMissing=${sessionMissing}`
+      );
       res.status(200).json({
         ok: false,
         error: code === '1' ? 'AUTH_OR_REJECTED' : 'ROUTER_REJECTED',
         detail: `result=${code}`,
+        sessionMissing,
         data,
       });
       return;
