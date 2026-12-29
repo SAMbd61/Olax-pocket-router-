@@ -232,7 +232,7 @@ export const INITIAL_ROUTER_STATE: RouterState = {
   sms: [],
   uptimeSeconds: 0,
   deviceInfo: {
-    model: 'OLAX M100',
+    model: 'Olax Router',
     chipset: '',
     firmware: '',
     hardware: '',

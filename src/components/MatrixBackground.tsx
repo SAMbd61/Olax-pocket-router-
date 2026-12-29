@@ -30,13 +30,41 @@ export function MatrixBackground({ theme }: MatrixBackgroundProps) {
     let rafId = 0;
     let lastTime = 0;
 
-    const darkPalette = ['#00ff66', '#10b981', '#22d3ee', '#a855f7', '#00ff88'];
+    const darkPalette = ['#00e862', '#10b981', '#22d3ee', '#a855f7', '#00f59b'];
     const lightPalette = [
-      'rgba(5, 150, 105, 0.36)',
-      'rgba(16, 185, 129, 0.3)',
-      'rgba(79, 70, 229, 0.28)',
-      'rgba(8, 145, 178, 0.3)',
+      'rgba(4, 120, 87, 0.7)',
+      'rgba(5, 150, 105, 0.64)',
+      'rgba(16, 185, 129, 0.6)',
+      'rgba(8, 145, 178, 0.62)',
+      'rgba(79, 70, 229, 0.56)',
     ];
+
+    const drawStep = () => {
+      // Balanced trail fade so Matrix streams stay visible without overpowering text
+      ctx.fillStyle = isDark ? 'rgba(3, 8, 10, 0.085)' : 'rgba(232, 241, 242, 0.1)';
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
+
+      for (let i = 0; i < columns; i++) {
+        const char = MATRIX_CHARS.charAt(Math.floor(Math.random() * MATRIX_CHARS.length));
+        const x = i * fontSize;
+        const y = drops[i] * fontSize;
+
+        // Subtle head glyph shimmer in both modes
+        if (Math.random() > 0.72) {
+          ctx.fillStyle = isDark ? 'rgba(236, 253, 245, 0.9)' : 'rgba(6, 95, 70, 0.76)';
+        } else {
+          ctx.fillStyle = colColors[i];
+        }
+        ctx.fillText(char, x, y);
+
+        if (y > height && Math.random() > 0.962) {
+          drops[i] = 0;
+        }
+        drops[i] += 0.68 + (i % 3) * 0.18;
+      }
+    };
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -56,44 +84,16 @@ export function MatrixBackground({ theme }: MatrixBackgroundProps) {
         (_, i) => palette[i % palette.length]
       );
 
-      // Paint clean initial backdrop
-      ctx.fillStyle = isDark ? '#03080a' : '#f1f5f9';
+      // Paint clean initial backdrop and pre-fill full Matrix streams immediately
+      ctx.fillStyle = isDark ? '#03080a' : '#e5f0f1';
       ctx.fillRect(0, 0, width, height);
+      for (let s = 0; s < 18; s++) drawStep();
     };
 
     resize();
     window.addEventListener('resize', resize);
 
-    const drawStep = () => {
-      // Soft trail fade
-      ctx.fillStyle = isDark ? 'rgba(3, 8, 10, 0.14)' : 'rgba(241, 245, 249, 0.22)';
-      ctx.fillRect(0, 0, width, height);
-
-      ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
-
-      for (let i = 0; i < columns; i++) {
-        const char = MATRIX_CHARS.charAt(Math.floor(Math.random() * MATRIX_CHARS.length));
-        const x = i * fontSize;
-        const y = drops[i] * fontSize;
-
-        // Subtle bright head glyph in dark mode for authentic Matrix shimmer
-        if (isDark && Math.random() > 0.72) {
-          ctx.fillStyle = '#d1fae5';
-        } else {
-          ctx.fillStyle = colColors[i];
-        }
-        ctx.fillText(char, x, y);
-
-        if (y > height && Math.random() > 0.965) {
-          drops[i] = 0;
-        }
-        drops[i] += 0.65 + (i % 3) * 0.18;
-      }
-    };
-
     if (prefersReduced) {
-      // Draw a few static frames so the Matrix pattern is visible without motion
-      for (let s = 0; s < 14; s++) drawStep();
       return () => window.removeEventListener('resize', resize);
     }
 

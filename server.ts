@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import crypto from 'crypto';
 import http from 'http';
+import os from 'os';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -218,6 +219,15 @@ const ALLOWED_GET_CMDS = new Set([
   'sleep_interval',
   'sta_ip_status',
   'pbm_capacity_info',
+  'device_name',
+  'model_name',
+  'board_version',
+  'product_type',
+  'project_mode',
+  'lan_ipaddr',
+  'attached_devices',
+  'wlan_station_list',
+  'wifi_mac_list',
 ]);
 
 const ALLOWED_SET_GOFORMS = new Set([
@@ -229,6 +239,8 @@ const ALLOWED_SET_GOFORMS = new Set([
   'SET_WIFI_INFO',
   'SET_WIFI_SSID1_SETTINGS',
   'SET_WIFI_SSID2_SETTINGS',
+  'SET_SSID_SETTINGS',
+  'SET_WIFI_STATUS',
   'SET_WIFI_SECURITY_INFO',
   'SET_WIFI_COVERAGE',
   'SET_WIFI_SLEEP_TIME',
@@ -246,9 +258,12 @@ const ALLOWED_SET_GOFORMS = new Set([
   'SET_MSG_READ',
   'USSD_PROCESS',
   'REBOOT_DEVICE',
+  'REBOOT',
   'SHUTDOWN_DEVICE',
   'POWER_OFF',
+  'SET_POWER_OFF',
   'RESTORE_FACTORY_SETTINGS',
+  'RESTORE_FACTORY',
   'CLEAR_DATA_STATISTICS',
 ]);
 
@@ -269,10 +284,12 @@ const FULL_SYNC_CMDS = [
   'lte_band',
   'lte_band_lock',
   'battery_value',
+  'battery_vol_percent',
   'battery_pers',
   'battery_charging',
   'ppp_status',
   'wan_ipaddr',
+  'lan_ipaddr',
   'realtime_rx_thrpt',
   'realtime_tx_thrpt',
   'monthly_rx_bytes',
@@ -302,6 +319,13 @@ const FULL_SYNC_CMDS = [
   'cr_version',
   'wa_inner_version',
   'hardware_version',
+  'board_version',
+  'device_name',
+  'model_name',
+  'product_type',
+  'lte_ca_pcell_band',
+  'lte_ca_scell_band',
+  'sub_network_type',
   'net_select',
   'roam_setting_option',
   'loginfo',
@@ -313,6 +337,34 @@ function sha256HexUpper(input: string): string {
 
 function sha256HexLower(input: string): string {
   return crypto.createHash('sha256').update(input).digest('hex').toLowerCase();
+}
+
+function md5HexLower(input: string): string {
+  return crypto.createHash('md5').update(input).digest('hex').toLowerCase();
+}
+
+function detectOlaxModel(data: Record<string, unknown>): string {
+  const direct = String(
+    data.model_name ?? data.device_name ?? data.product_type ?? ''
+  ).trim();
+  if (direct && !/^unknown$/i.test(direct)) {
+    return /^olax/i.test(direct) ? direct : `OLAX ${direct}`;
+  }
+  const haystack = [
+    data.wa_inner_version,
+    data.cr_version,
+    data.hardware_version,
+    data.board_version,
+  ]
+    .map((v) => String(v ?? ''))
+    .join(' ');
+  const match = haystack.match(
+    /\b(M100|M80|M60|M50|M40|U90|U80|U60|MF981|MF982|MF980|MF971|F90|MT30|MT20|MT10|WD680|AX1800|AX3000|MC801A|MC888|X9|Z10)\b/i
+  );
+  if (match) return `OLAX ${match[1].toUpperCase()}`;
+  const hw = String(data.hardware_version ?? '').trim();
+  if (hw && hw.length <= 24) return /^olax/i.test(hw) ? hw : `OLAX ${hw}`;
+  return 'Olax Router';
 }
 
 async function fetchRouterGetPath(
@@ -458,29 +510,104 @@ app.post('/api/router/probe', async (req, res) => {
   }
 
   const cleanIp = ip.trim();
+
+  const buildCandidateIps = (preferred: string): string[] => {
+    const set = new Set<string>([preferred]);
+    try {
+      const ifaces = os.networkInterfaces();
+      for (const entries of Object.values(ifaces)) {
+        if (!entries) continue;
+        for (const entry of entries) {
+          if (entry.family === 'IPv4' && !entry.internal && entry.address) {
+            const parts = entry.address.split('.');
+            if (parts.length === 4) {
+              const guess = `${parts[0]}.${parts[1]}.${parts[2]}.1`;
+              if (isValidPrivateRouterIp(guess)) set.add(guess);
+            }
+          }
+        }
+      }
+    } catch {
+      // Android Termux may restrict networkInterfaces; ignore safely.
+    }
+    const common = [
+      '192.168.0.1',
+      '192.168.8.1',
+      '192.168.1.1',
+      '192.168.100.1',
+      '192.168.2.1',
+      '192.168.43.1',
+      '192.168.10.1',
+      '192.168.50.1',
+    ];
+    for (const c of common) {
+      if (isValidPrivateRouterIp(c)) set.add(c);
+    }
+    return Array.from(set);
+  };
+
+  const fields =
+    'network_type,network_provider,signalbar,battery_value,battery_vol_percent,battery_pers,ppp_status,loginfo,wa_inner_version,cr_version,hardware_version,model_name,device_name,product_type,sta_count,SSID1';
+
+  const probeOne = async (candidate: string, timeoutMs: number) => {
+    try {
+      const data = await fetchRouterGet(candidate, fields, timeoutMs, true);
+      return { candidate, data };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('TIMEOUT') || msg.includes('ECONNREFUSED') || msg.includes('EHOSTUNREACH') || msg.includes('ENETUNREACH')) {
+        throw err;
+      }
+      // Some older Olax firmwares reject multi_data=1; retry without it
+      const data = await fetchRouterGet(candidate, fields, timeoutMs, false);
+      return { candidate, data };
+    }
+  };
+
+  let primaryErr: unknown = null;
   try {
-    const data = await fetchRouterGet(
-      cleanIp,
-      'network_type,network_provider,signalbar,battery_value,battery_pers,ppp_status,loginfo,wa_inner_version,cr_version,sta_count,SSID1',
-      5000
-    );
+    const { candidate, data } = await probeOne(cleanIp, 3000);
     res.json({
       ok: true,
-      ip: cleanIp,
-      protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
+      ip: candidate,
+      autoDetected: false,
+      model: detectOlaxModel(data),
+      protocol: routerProtocol.get(candidate) ?? 'reqproc',
       firmware: String(data.wa_inner_version ?? data.cr_version ?? ''),
       data,
     });
+    return;
   } catch (err) {
-    const detail = err instanceof Error ? err.message : 'Network error';
-    res.status(502).json({
-      ok: false,
-      error: 'UNREACHABLE',
-      message:
-        'এই ক্লাউড সার্ভার থেকে আপনার লোকাল রাউটার (192.168.x.x) সরাসরি অ্যাক্সেস করা যায় না। Olax M100 Wi-Fi-এ যুক্ত পিসি/ফোনে অ্যাপটি লোকালে (`npm run dev`) চালালে সব লাইভ সেটিংস সরাসরি কাজ করবে।',
-      detail,
-    });
+    primaryErr = err;
   }
+
+  const fallbacks = buildCandidateIps(cleanIp).slice(1);
+  if (fallbacks.length > 0) {
+    try {
+      const { candidate, data } = await Promise.any(fallbacks.map((c) => probeOne(c, 2200)));
+      res.json({
+        ok: true,
+        ip: candidate,
+        autoDetected: true,
+        model: detectOlaxModel(data),
+        protocol: routerProtocol.get(candidate) ?? 'reqproc',
+        firmware: String(data.wa_inner_version ?? data.cr_version ?? ''),
+        data,
+      });
+      return;
+    } catch {
+      // All fallback candidates failed; return primary error below.
+    }
+  }
+
+  const detail = primaryErr instanceof Error ? primaryErr.message : 'Network error';
+  res.status(502).json({
+    ok: false,
+    error: 'UNREACHABLE',
+    message:
+      'এই ক্লাউড সার্ভার থেকে আপনার লোকাল রাউটার (192.168.x.x) সরাসরি অ্যাক্সেস করা যায় না। Olax Wi-Fi-এ যুক্ত পিসি/ফোনে অ্যাপটি লোকালে (`npm run dev`) চালালে সব লাইভ সেটিংস সরাসরি কাজ করবে।',
+    detail,
+  });
 });
 
 app.post('/api/router/login', async (req, res) => {
@@ -496,13 +623,29 @@ app.post('/api/router/login', async (req, res) => {
   try {
     const meta = (await fetchRouterGet(
       cleanIp,
-      'LD,RD,wa_inner_version,cr_version,loginfo',
+      'LD,RD,AD,wa_inner_version,cr_version,hardware_version,model_name,device_name,product_type,loginfo',
       2500
     ).catch(() => ({}))) as Record<string, string>;
 
+    const model = detectOlaxModel(meta);
+
+    // Some Olax models allow open sessions or stay authenticated
+    if (String(meta.loginfo ?? '').toLowerCase() === 'ok' && !cleanPass) {
+      res.json({
+        ok: true,
+        ip: cleanIp,
+        result: 'already_logged_in',
+        method: 'session',
+        model,
+        protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
+        firmware: String(meta.wa_inner_version ?? meta.cr_version ?? ''),
+      });
+      return;
+    }
+
     const attempts: Array<{ method: string; payload: Record<string, string> }> = [
       {
-        // Exact Olax M100 com.js LOGIN format: password only (Base64 encoded)
+        // Exact Olax M100 / modern Demo-Webs format: Base64 password only
         method: 'base64',
         payload: {
           password: Buffer.from(cleanPass, 'utf8').toString('base64'),
@@ -523,11 +666,10 @@ app.post('/api/router/login', async (req, res) => {
       },
     ];
     if (meta.LD) {
-      const innerUpper = sha256HexUpper(cleanPass);
       attempts.push({
         method: 'sha256_ld',
         payload: {
-          password: sha256HexUpper(innerUpper + meta.LD),
+          password: sha256HexUpper(sha256HexUpper(cleanPass) + meta.LD),
         },
       });
       attempts.push({
@@ -536,7 +678,29 @@ app.post('/api/router/login', async (req, res) => {
           password: sha256HexLower(sha256HexLower(cleanPass) + meta.LD),
         },
       });
+      attempts.push({
+        method: 'md5_ld',
+        payload: {
+          password: md5HexLower(md5HexLower(cleanPass) + meta.LD),
+        },
+      });
     }
+    const token = meta.AD || meta.RD;
+    if (token) {
+      attempts.push({
+        method: 'sha256_ad',
+        payload: {
+          AD: sha256HexUpper(sha256HexUpper(cleanPass) + token),
+          password: sha256HexUpper(sha256HexUpper(cleanPass) + token),
+        },
+      });
+    }
+    attempts.push({
+      method: 'md5',
+      payload: {
+        password: md5HexLower(cleanPass),
+      },
+    });
     attempts.push({
       method: 'plain_with_user',
       payload: {
@@ -556,6 +720,7 @@ app.post('/api/router/login', async (req, res) => {
           ip: cleanIp,
           result: code,
           method: attempt.method,
+          model,
           protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
           firmware: String(meta.wa_inner_version ?? meta.cr_version ?? ''),
         });
@@ -567,6 +732,7 @@ app.post('/api/router/login', async (req, res) => {
       ok: false,
       error: 'AUTH_FAILED',
       result: lastResult,
+      model,
       message: 'লগইন ব্যর্থ হয়েছে। সঠিক অ্যাডমিন পাসওয়ার্ড দিয়ে আবার চেষ্টা করুন।',
     });
   } catch (err) {
@@ -574,7 +740,7 @@ app.post('/api/router/login', async (req, res) => {
       ok: false,
       error: 'UNREACHABLE',
       message:
-        'রাউটারে পৌঁছানো যাচ্ছে না। Olax M100 Wi-Fi-এ যুক্ত অবস্থায় লোকাল সার্ভার চালু আছে কি না যাচাই করুন।',
+        'রাউটারে পৌঁছানো যাচ্ছে না। Olax Wi-Fi-এ যুক্ত অবস্থায় লোকাল সার্ভার চালু আছে কি না যাচাই করুন।',
       detail: err instanceof Error ? err.message : 'Network error',
     });
   }
@@ -589,14 +755,24 @@ app.post('/api/router/sync', async (req, res) => {
   const cleanIp = ip.trim();
   try {
     // Run sequentially: embedded Demo-Webs (GoAhead) can drop concurrent sockets
-    const data = await fetchRouterGet(cleanIp, FULL_SYNC_CMDS, 5500);
+    const data = await fetchRouterGet(cleanIp, FULL_SYNC_CMDS, 5500, true).catch(() =>
+      fetchRouterGet(cleanIp, FULL_SYNC_CMDS, 5500, false)
+    );
     const stationPayload = await fetchRouterGet(cleanIp, 'station_list', 4000, false).catch(
       () => ({})
     );
-    const rawStations = (stationPayload as Record<string, unknown>).station_list;
+    let rawStations = (stationPayload as Record<string, unknown>).station_list;
+    if (!Array.isArray(rawStations) || rawStations.length === 0) {
+      const altPayload = await fetchRouterGet(cleanIp, 'attached_devices', 3000, false).catch(
+        () => ({})
+      );
+      const alt = (altPayload as Record<string, unknown>).attached_devices;
+      if (Array.isArray(alt) && alt.length > 0) rawStations = alt;
+    }
     const stations = Array.isArray(rawStations) ? rawStations : undefined;
     res.json({
       ok: true,
+      model: detectOlaxModel(data),
       protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
       data,
       stations,

@@ -240,12 +240,12 @@ export function HomeHubView({
             <h2 className="mt-1.5 text-balance font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
               {state.connection.lastProbeStatus !== 'ok'
                 ? isBn
-                  ? 'OLAX M100 সংযোগের অপেক্ষায়'
-                  : 'Waiting for OLAX M100'
+                  ? `${state.deviceInfo.model || 'Olax Router'} সংযোগের অপেক্ষায়`
+                  : `Waiting for ${state.deviceInfo.model || 'Olax Router'}`
                 : state.mobileDataEnabled
                   ? isBn
-                    ? 'OLAX M100 চালু ও সংযুক্ত আছে'
-                    : 'OLAX M100 is Online & Connected'
+                    ? `${state.deviceInfo.model || 'Olax Router'} চালু ও সংযুক্ত আছে`
+                    : `${state.deviceInfo.model || 'Olax Router'} is Online & Connected`
                   : isBn
                     ? 'মোবাইল ডেটা সাময়িক বন্ধ'
                     : 'Mobile Data is Paused'}
@@ -392,7 +392,7 @@ export function HomeHubView({
                   ? 'পাওয়ার অপশন'
                   : 'Power Options'
         }
-        subtitle="OLAX M100"
+        subtitle={state.deviceInfo.model || 'Olax Router'}
         onClose={() => {
           setPowerModalOpen(false);
           setConfirmAction('none');

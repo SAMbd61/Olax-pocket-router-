@@ -215,7 +215,7 @@ export function LiveSpeedTestCard({
               d="M 20 100 A 80 80 0 0 1 180 100"
               fill="none"
               stroke="currentColor"
-              className="text-slate-200 dark:text-slate-800"
+              className="text-slate-900/12 dark:text-white/15"
               strokeWidth="15"
               strokeLinecap="round"
             />
@@ -241,7 +241,7 @@ export function LiveSpeedTestCard({
               x="100"
               y="99"
               textAnchor="middle"
-              className="fill-slate-500 text-xs font-medium dark:fill-slate-400"
+              className="fill-slate-600 text-xs font-medium dark:fill-slate-300"
             >
               Mbps
             </text>
@@ -249,28 +249,28 @@ export function LiveSpeedTestCard({
         </div>
 
         <div className={`space-y-3 ${compact ? '' : 'sm:col-span-7'}`}>
-          <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-2xl bg-slate-50/90 py-3 text-center dark:divide-slate-700/70 dark:bg-slate-900/60">
+          <div className="grid grid-cols-3 divide-x divide-slate-900/12 rounded-2xl border border-white/55 bg-white/22 py-3 text-center backdrop-blur-[2.5px] dark:divide-white/12 dark:border-white/15 dark:bg-slate-950/24">
             <div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">Ping</p>
-              <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+              <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">Ping</p>
+              <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
                 {pingMs !== null ? `${pingMs} ms` : '—'}
               </p>
             </div>
             <div>
-              <p className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200">
                 <ArrowDown className="h-3 w-3 text-pink-500 dark:text-pink-400" />
                 {isBn ? 'ডাউনলোড' : 'Down'}
               </p>
-              <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-indigo-700 dark:text-cyan-300">
+              <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-indigo-800 dark:text-cyan-300">
                 {downMbps !== null ? `${downMbps.toFixed(1)}` : '—'}
               </p>
             </div>
             <div>
-              <p className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                <ArrowUp className="h-3 w-3 text-emerald-500 dark:text-emerald-400" />
+              <p className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                <ArrowUp className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
                 {isBn ? 'আপলোড' : 'Up'}
               </p>
-              <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+              <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
                 {upMbps !== null ? `${upMbps.toFixed(1)}` : '—'}
               </p>
             </div>
@@ -283,11 +283,11 @@ export function LiveSpeedTestCard({
           )}
 
           {state.speedTestHistory.length > 0 && (
-            <div className="divide-y divide-slate-100 rounded-2xl border border-slate-100 px-3 text-xs dark:divide-slate-800 dark:border-slate-800">
+            <div className="divide-y divide-slate-900/12 rounded-2xl border border-white/50 bg-white/20 px-3 text-xs backdrop-blur-[2.5px] dark:divide-white/12 dark:border-white/15 dark:bg-slate-950/24">
               {state.speedTestHistory.slice(0, 3).map((rec) => (
                 <div key={rec.id} className="flex items-center justify-between py-2">
-                  <span className="text-slate-500 dark:text-slate-400">{rec.timestamp}</span>
-                  <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">{rec.timestamp}</span>
+                  <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
                     {rec.pingMs}ms · ↓{rec.downMbps} · ↑{rec.upMbps} Mbps
                   </span>
                 </div>

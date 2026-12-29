@@ -10,6 +10,8 @@ export interface RawRouterStation {
 export interface ProbeResponse {
   ok: boolean;
   ip?: string;
+  autoDetected?: boolean;
+  model?: string;
   protocol?: 'reqproc' | 'goform';
   firmware?: string;
   data?: Record<string, string>;
@@ -23,6 +25,7 @@ export interface LoginResponse {
   ip?: string;
   result?: string;
   method?: string;
+  model?: string;
   protocol?: 'reqproc' | 'goform';
   firmware?: string;
   error?: string;
@@ -71,6 +74,7 @@ export async function syncRouterStatus(
   ip: string
 ): Promise<{
   ok: boolean;
+  model?: string;
   protocol?: 'reqproc' | 'goform';
   data?: Record<string, string>;
   stations?: RawRouterStation[];

@@ -155,11 +155,16 @@ function getParentTab(tab: NavTab): NavTab {
 
 function mapRouterBatteryPercent(
   batteryValue?: string,
-  batteryPers?: string
+  batteryPers?: string,
+  batteryVolPercent?: string
 ): number | null {
   const direct = Number(batteryValue);
   if (batteryValue && !Number.isNaN(direct) && direct > 0) {
     return Math.min(100, Math.round(direct));
+  }
+  const volPct = Number(batteryVolPercent);
+  if (batteryVolPercent && !Number.isNaN(volPct) && volPct > 0) {
+    return Math.min(100, Math.round(volPct));
   }
   const pers = Number(batteryPers);
   if (batteryPers !== undefined && batteryPers !== '' && !Number.isNaN(pers)) {
@@ -254,6 +259,22 @@ export default function App() {
   const [rebooting, setRebooting] = useState(false);
   const [rebootProgress, setRebootProgress] = useState(0);
   const lastWifiSaveAtRef = useRef<number>(0);
+  const isSyncingRef = useRef<boolean>(false);
+  const consecutiveSyncFailRef = useRef<number>(0);
+  const lastAutoProbeAtRef = useRef<number>(0);
+
+  const isLocalOrLanHost = () => {
+    const h = window.location.hostname;
+    return (
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === '::1' ||
+      h === '[::1]' ||
+      /^192\.168\.\d{1,3}\.\d{1,3}$/.test(h) ||
+      /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(h)
+    );
+  };
 
   const isBn = state.language === 'bn';
   const notify = (msg: string) => setToast(msg);
@@ -277,10 +298,11 @@ export default function App() {
     document.documentElement.lang = state.language;
   }, [state.theme, state.language]);
 
-  // Real 5s live polling from Olax M100 router
+  // Real 5s live polling from Olax M100 router (only when running locally / on LAN)
   useEffect(() => {
-    if (rebooting) return;
+    if (rebooting || !isLocalOrLanHost()) return;
     const liveTimer = window.setInterval(() => {
+      if (isSyncingRef.current) return;
       void syncFromLiveRouter();
     }, 5000);
     return () => window.clearInterval(liveTimer);
@@ -289,50 +311,86 @@ export default function App() {
 
   // Auto-detect real Olax M100 when running locally (e.g. Termux / PC on router Wi-Fi)
   const connectLiveNow = async (showFeedback: boolean) => {
+    if (isSyncingRef.current && !showFeedback) return;
     const targetIp = state.connection.gatewayIp;
-    const probe = await probeRouter(targetIp);
+    const localRuntime = isLocalOrLanHost();
+    let probe: Awaited<ReturnType<typeof probeRouter>>;
+
+    lastAutoProbeAtRef.current = Date.now();
+    isSyncingRef.current = true;
+    try {
+      probe = await probeRouter(targetIp);
+    } finally {
+      isSyncingRef.current = false;
+    }
+
     if (!probe.ok) {
       const reason = probe.detail || probe.error || 'UNREACHABLE';
+      const isTimeout = reason.startsWith('TIMEOUT_');
+      const probeMsgBn = !localRuntime
+        ? 'এটি ক্লাউড লিংক — আসল রাউটার কানেক্ট করতে Olax M100 Wi-Fi-এ যুক্ত থেকে Termux-এ চালিয়ে http://localhost:3000 খুলুন।'
+        : isTimeout
+          ? `${targetIp} সহ কমন রাউটার IP-গুলোতে সাড়া মেলেনি (${reason}) — Olax M100 Wi-Fi সংযোগ যাচাই করুন।`
+          : `${targetIp} রাউটারে পৌঁছানো যায়নি (${reason})`;
+      const probeMsgEn = !localRuntime
+        ? 'Cloud preview cannot reach local router — open http://localhost:3000 from Termux on Olax M100 Wi-Fi.'
+        : `Cannot reach ${targetIp} (${reason})`;
+
       setState((prev) => ({
         ...prev,
         connection: {
           ...prev.connection,
           lastProbeStatus: 'error',
-          lastProbeMessage: isBn
-            ? `${targetIp} রাউটারে পৌঁছানো যায়নি (${reason})`
-            : `Cannot reach ${targetIp} (${reason})`,
+          lastProbeMessage: isBn ? probeMsgBn : probeMsgEn,
         },
       }));
       if (showFeedback) {
         notify(
-          isBn
-            ? `রাউটার সংযোগ ব্যর্থ: ${reason}`
-            : `Router connect failed: ${reason}`
+          !localRuntime
+            ? isBn
+              ? 'ক্লাউড লিংক থেকে রাউটারে পৌঁছানো যায় না। Termux-এ http://localhost:3000 খুলুন।'
+              : 'Cloud preview cannot reach 192.168.0.1. Open http://localhost:3000 in Termux.'
+            : isBn
+              ? `রাউটার সংযোগ ব্যর্থ: ${reason}`
+              : `Router connect failed: ${reason}`
         );
       }
       return;
     }
 
     const activeIp = probe.ip ?? targetIp;
+    const switchedIp = activeIp !== targetIp;
+    const detectedModel = probe.model || state.deviceInfo.model || 'Olax Router';
+    consecutiveSyncFailRef.current = 0;
     setState((prev) => ({
       ...prev,
+      deviceInfo: {
+        ...prev.deviceInfo,
+        model: probe.model || prev.deviceInfo.model,
+        firmware: probe.firmware || prev.deviceInfo.firmware,
+      },
       connection: {
         ...prev.connection,
+        gatewayIp: activeIp,
         mode: 'live',
         lastProbeStatus: 'ok',
         lastProbeMessage:
           prev.language === 'bn'
-            ? `${activeIp} রাউটার সরাসরি সংযুক্ত (${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''})।`
-            : `Connected directly to ${activeIp} (${probe.protocol ?? 'reqproc'}).`,
+            ? `${activeIp} (${detectedModel}) সরাসরি সংযুক্ত${switchedIp ? ' · অটো-ডিটেক্ট ও সেভ' : ''} (${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''})।`
+            : `Connected directly to ${activeIp} (${detectedModel})${switchedIp ? ' · auto-detected' : ''} (${probe.protocol ?? 'reqproc'}).`,
       },
     }));
-    const synced = await syncFromLiveRouter(activeIp);
+    const synced = await syncFromLiveRouter(activeIp, true);
     if (showFeedback) {
       notify(
         synced
           ? isBn
-            ? 'আসল Olax M100-এর লাইভ তথ্য সিঙ্ক হয়েছে!'
-            : 'Synced live Olax M100 data!'
+            ? switchedIp
+              ? `অটো-ডিটেক্ট: ${detectedModel} (${activeIp}) সংযুক্ত ও সিঙ্ক হয়েছে!`
+              : `${detectedModel}-এর লাইভ তথ্য সিঙ্ক হয়েছে!`
+            : switchedIp
+              ? `Auto-detected & synced ${detectedModel} (${activeIp})!`
+              : `Synced live ${detectedModel} data!`
           : isBn
             ? 'রাউটার পাওয়া গেছে, কিন্তু ডাটা সিঙ্ক হতে পারেনি।'
             : 'Router found, sync failed.'
@@ -341,10 +399,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    const isLocalHost =
-      window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1';
-    if (!isLocalHost) return;
+    if (!isLocalOrLanHost()) return;
     void connectLiveNow(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -376,9 +431,29 @@ export default function App() {
     return res;
   };
 
-  const syncFromLiveRouter = async (overrideIp?: string): Promise<boolean> => {
-    const res = await syncRouterStatus(overrideIp ?? state.connection.gatewayIp);
-    if (!res.ok || !res.data) return false;
+  const syncFromLiveRouter = async (overrideIp?: string, force = false): Promise<boolean> => {
+    if (isSyncingRef.current && !force) return false;
+    isSyncingRef.current = true;
+    let res: Awaited<ReturnType<typeof syncRouterStatus>>;
+    try {
+      res = await syncRouterStatus(overrideIp ?? state.connection.gatewayIp);
+    } finally {
+      isSyncingRef.current = false;
+    }
+    if (!res.ok || !res.data) {
+      if (!overrideIp && isLocalOrLanHost() && !rebooting) {
+        consecutiveSyncFailRef.current += 1;
+        if (
+          consecutiveSyncFailRef.current >= 2 &&
+          Date.now() - lastAutoProbeAtRef.current > 15000
+        ) {
+          consecutiveSyncFailRef.current = 0;
+          void connectLiveNow(false);
+        }
+      }
+      return false;
+    }
+    consecutiveSyncFailRef.current = 0;
     const d = res.data;
     const liveStations = Array.isArray(res.stations) ? res.stations : null;
 
@@ -387,7 +462,11 @@ export default function App() {
       const rssiVal = Number(d.rssi);
       const rsrqVal = Number(d.lte_rsrq || d.rsrq);
       const sinrVal = Number(d.lte_snr || d.sinr);
-      const battPct = mapRouterBatteryPercent(d.battery_value, d.battery_pers);
+      const battPct = mapRouterBatteryPercent(
+        d.battery_value,
+        d.battery_pers,
+        d.battery_vol_percent
+      );
       const signalBars = Number(d.signalbar);
       const rxThrpt = Number(d.realtime_rx_thrpt);
       const txThrpt = Number(d.realtime_tx_thrpt);
@@ -407,7 +486,10 @@ export default function App() {
         : prev.dataPlan.monthUsedGb;
 
       const realtimeTime = Number(d.realtime_time);
-      const activeBandStr = d.wan_active_band || d.lte_band || '';
+      const caBands = [d.lte_ca_pcell_band, d.lte_ca_scell_band]
+        .filter((v): v is string => Boolean(v && v.trim()))
+        .join(',');
+      const activeBandStr = d.wan_active_band || d.lte_band || caBands || '';
       const activeBands = activeBandStr
         ? activeBandStr
             .split(/[,+\s]+/)
@@ -445,6 +527,17 @@ export default function App() {
 
       return {
         ...prev,
+        connection:
+          prev.connection.lastProbeStatus === 'ok'
+            ? prev.connection
+            : {
+                ...prev.connection,
+                lastProbeStatus: 'ok',
+                lastProbeMessage:
+                  prev.language === 'bn'
+                    ? `${overrideIp ?? prev.connection.gatewayIp} রাউটার সরাসরি সংযুক্ত।`
+                    : `Connected directly to ${overrideIp ?? prev.connection.gatewayIp}.`,
+              },
         carrier: d.network_provider || prev.carrier,
         simPhoneNumber: simLooksLikePhone ? rawSim : prev.simPhoneNumber,
         networkType: nextNetType,
@@ -524,6 +617,7 @@ export default function App() {
           : prev.devices,
         deviceInfo: {
           ...prev.deviceInfo,
+          model: res.model || d.model_name || d.device_name || d.product_type || prev.deviceInfo.model,
           imei: d.imei || prev.deviceInfo.imei,
           iccid: d.iccid || rawSim || prev.deviceInfo.iccid,
           firmware: d.cr_version || d.wa_inner_version || prev.deviceInfo.firmware,
@@ -567,9 +661,15 @@ export default function App() {
   };
 
   const handleReboot = () => {
-    void forwardIfLive('REBOOT_DEVICE', {});
+    void (async () => {
+      const res = await forwardIfLive('REBOOT_DEVICE', {}, true);
+      if (!res.ok && res.error === 'ROUTER_REJECTED') {
+        await forwardIfLive('REBOOT', {}, true);
+      }
+    })();
     setRebooting(true);
     setRebootProgress(12);
+    const activeModel = state.deviceInfo.model || 'Olax Router';
     let step = 12;
     const interval = window.setInterval(() => {
       step += 22;
@@ -580,7 +680,7 @@ export default function App() {
           setRebooting(false);
           setRebootProgress(0);
           setState((prev) => ({ ...prev, uptimeSeconds: 5 }));
-          notify(isBn ? 'OLAX M100 সফলভাবে রিস্টার্ট হয়েছে' : 'OLAX M100 rebooted');
+          notify(isBn ? `${activeModel} সফলভাবে রিস্টার্ট হয়েছে` : `${activeModel} rebooted`);
         }, 350);
       } else {
         setRebootProgress(step);
@@ -589,7 +689,12 @@ export default function App() {
   };
 
   const handleFactoryReset = () => {
-    void forwardIfLive('RESTORE_FACTORY_SETTINGS', {});
+    void (async () => {
+      const res = await forwardIfLive('RESTORE_FACTORY_SETTINGS', {}, true);
+      if (!res.ok && res.error === 'ROUTER_REJECTED') {
+        await forwardIfLive('RESTORE_FACTORY', {}, true);
+      }
+    })();
     localStorage.removeItem(STORAGE_KEY);
     setState(INITIAL_ROUTER_STATE);
     setActiveTab('home');
@@ -601,6 +706,9 @@ export default function App() {
       let res = await forwardIfLive('SHUTDOWN_DEVICE', {}, true);
       if (!res.ok && res.error === 'ROUTER_REJECTED') {
         res = await forwardIfLive('POWER_OFF', {}, true);
+      }
+      if (!res.ok && res.error === 'ROUTER_REJECTED') {
+        res = await forwardIfLive('SET_POWER_OFF', {}, true);
       }
       if (res.ok) {
         notify(
@@ -842,7 +950,7 @@ export default function App() {
   };
 
   const pageTitles: Record<NavTab, { bn: string; en: string }> = {
-    home: { bn: 'ওলাক্স M100', en: 'OLAX M100' },
+    home: { bn: 'Olax pocket router', en: 'Olax pocket router' },
     network_manager: { bn: 'নেটওয়ার্ক ম্যানেজার', en: 'Network Manager' },
     wifi: { bn: 'ওয়াই-ফাই সেটিংস', en: 'Wi-Fi Settings' },
     controls: { bn: 'কন্ট্রোল ও লিমিট', en: 'Controls and Restrictions' },
@@ -984,7 +1092,7 @@ export default function App() {
             onUpdateConnection={(patch) =>
               setState((p) => ({ ...p, connection: { ...p.connection, ...patch } }))
             }
-            onSyncLiveRouter={syncFromLiveRouter}
+            onSyncLiveRouter={(overrideIp) => syncFromLiveRouter(overrideIp, true)}
             onForwardCommand={(goformId, params) => void forwardIfLive(goformId, params)}
             onReboot={handleReboot}
             onFactoryReset={handleFactoryReset}

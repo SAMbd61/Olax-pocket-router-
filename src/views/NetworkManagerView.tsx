@@ -29,7 +29,7 @@ interface NetworkManagerViewProps {
   state: RouterState;
   onUpdateBattery: (patch: Partial<RouterState['battery']>) => void;
   onUpdateConnection: (patch: Partial<RouterState['connection']>) => void;
-  onSyncLiveRouter: () => Promise<boolean>;
+  onSyncLiveRouter: (overrideIp?: string) => Promise<boolean>;
   onForwardCommand: (goformId: string, params: Record<string, string | number | boolean>) => void;
   onReboot: () => void;
   onFactoryReset: () => void;
@@ -186,37 +186,56 @@ export function NetworkManagerView({
       });
       onNotify(
         isBn
-          ? 'লোকাল রাউটারে পৌঁছানো যায়নি। Olax M100 Wi-Fi সংযোগ ও গেটওয়ে IP যাচাই করুন।'
-          : 'Router unreachable. Verify Olax M100 Wi-Fi connection and gateway IP.'
+          ? 'লোকাল রাউটারে পৌঁছানো যায়নি। Olax Wi-Fi সংযোগ ও গেটওয়ে IP যাচাই করুন।'
+          : 'Router unreachable. Verify Olax Wi-Fi connection and gateway IP.'
       );
       return;
     }
 
-    const login = await loginRouter(cleanIp, userDraft.trim() || 'admin', passDraft || 'admin');
+    const activeIp = probe.ip || cleanIp;
+    const switchedIp = activeIp !== cleanIp;
+    if (switchedIp) {
+      setIpDraft(activeIp);
+      onUpdateConnection({ gatewayIp: activeIp });
+    }
+
+    const login = await loginRouter(activeIp, userDraft.trim() || 'admin', passDraft || 'admin');
     setProbing(false);
     if (login.ok) {
       onUpdateConnection({
+        gatewayIp: activeIp,
         mode: 'live',
         lastProbeStatus: 'ok',
         lastProbeMessage: isBn
-          ? `${cleanIp} রাউটারে সফলভাবে লগইন হয়েছে (${login.protocol ?? 'reqproc'} · ${login.method}${login.firmware ? ` · ${login.firmware}` : ''})।`
-          : `Authenticated to ${cleanIp} (${login.protocol ?? 'reqproc'} · ${login.method}).`,
+          ? `${activeIp} রাউটারে সফলভাবে লগইন হয়েছে${switchedIp ? ' (অটো-ডিটেক্ট ও সেভ হয়েছে)' : ''} (${login.protocol ?? 'reqproc'} · ${login.method}${login.firmware ? ` · ${login.firmware}` : ''})।`
+          : `Authenticated to ${activeIp}${switchedIp ? ' (auto-detected & saved)' : ''} (${login.protocol ?? 'reqproc'} · ${login.method}).`,
       });
-      await onSyncLiveRouter();
-      onNotify(isBn ? 'লাইভ Olax M100 সংযুক্ত ও সিঙ্ক হয়েছে!' : 'Live Olax M100 connected & synced!');
+      await onSyncLiveRouter(activeIp);
+      onNotify(
+        isBn
+          ? switchedIp
+            ? `অটো-ডিটেক্ট: ${probe.model || activeIp} সংযুক্ত ও সেভ হয়েছে!`
+            : `লাইভ ${probe.model || 'Olax রাউটার'} সংযুক্ত ও সিঙ্ক হয়েছে!`
+          : switchedIp
+            ? `Auto-detected & connected to ${probe.model || activeIp}!`
+            : `Live ${probe.model || 'Olax router'} connected & synced!`
+      );
     } else {
       // Read-only telemetry works on M100 /reqproc/proc_get even before admin login
       onUpdateConnection({
+        gatewayIp: activeIp,
         mode: 'live',
         lastProbeStatus: 'error',
         lastProbeMessage: isBn
-          ? `রাউটার পাওয়া গেছে (${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''}) এবং লাইভ স্ট্যাটাস সিঙ্ক হয়েছে। তবে সেটিংস পরিবর্তন করতে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।`
-          : `Router found (${probe.protocol ?? 'reqproc'}) and live status synced. Enter the correct admin password to change settings.`,
+          ? `রাউটার পাওয়া গেছে (${activeIp}${switchedIp ? ' · অটো-ডিটেক্ট' : ''} · ${probe.protocol ?? 'reqproc'}${probe.firmware ? ` · ${probe.firmware}` : ''}) এবং লাইভ স্ট্যাটাস সিঙ্ক হয়েছে। তবে সেটিংস পরিবর্তন করতে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।`
+          : `Router found (${activeIp}${switchedIp ? ' · auto-detected' : ''} · ${probe.protocol ?? 'reqproc'}) and live status synced. Enter the correct admin password to change settings.`,
       });
-      await onSyncLiveRouter();
+      await onSyncLiveRouter(activeIp);
       onNotify(
         isBn
-          ? 'লাইভ স্ট্যাটাস সিঙ্ক হয়েছে! সেটিংস পরিবর্তনে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।'
+          ? switchedIp
+            ? `${activeIp} অটো-ডিটেক্ট হয়েছে! সেটিংস পরিবর্তনে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।`
+            : 'লাইভ স্ট্যাটাস সিঙ্ক হয়েছে! সেটিংস পরিবর্তনে সঠিক অ্যাডমিন পাসওয়ার্ড দিন।'
           : 'Live status synced! Enter correct admin password for write controls.'
       );
     }
@@ -244,16 +263,20 @@ export function NetworkManagerView({
           : 'Use a valid LAN IP (e.g. 192.168.0.1)',
     });
 
-    // 2. Live Router Probe
+    // 2. Live Router Probe (with auto-discovery)
     const probe = ipOk ? await probeRouter(ipDraft.trim()) : { ok: false, message: 'Invalid IP' };
+    if (probe.ok && 'ip' in probe && probe.ip && probe.ip !== ipDraft.trim()) {
+      setIpDraft(probe.ip);
+      onUpdateConnection({ gatewayIp: probe.ip });
+    }
     items.push({
       id: 'probe',
-      label: isBn ? 'সরাসরি রাউটার সংযোগ (Olax M100 API)' : 'Router Reachability Probe',
+      label: isBn ? 'সরাসরি রাউটার সংযোগ (Olax API)' : 'Router Reachability Probe',
       status: probe.ok ? 'pass' : 'warn',
       detail: probe.ok
         ? isBn
-          ? `রাউটার সাড়া দিয়েছে! (${'protocol' in probe && probe.protocol ? probe.protocol : 'reqproc'}${'firmware' in probe && probe.firmware ? ` · ${probe.firmware}` : ''})`
-          : `Router responded directly! (${'protocol' in probe && probe.protocol ? probe.protocol : 'reqproc'})`
+          ? `রাউটার সাড়া দিয়েছে! (${'ip' in probe && probe.ip ? `${probe.ip} · ` : ''}${'protocol' in probe && probe.protocol ? probe.protocol : 'reqproc'}${'firmware' in probe && probe.firmware ? ` · ${probe.firmware}` : ''})`
+          : `Router responded directly! (${'ip' in probe && probe.ip ? `${probe.ip} · ` : ''}${'protocol' in probe && probe.protocol ? probe.protocol : 'reqproc'})`
         : isBn
           ? 'এই ক্লাউড প্রিভিউ সার্ভার আপনার লোকাল 192.168.x.x Wi-Fi নেটওয়ার্কে নেই। সব UI সেটিং এখানে কাজ করবে; আসল হার্ডওয়্যারে কমান্ড পাঠাতে পিসি/Termux-এ লোকালে `npm run dev` চালান।'
           : 'Cloud preview server is outside your 192.168.x.x Wi-Fi LAN. UI settings work here; run locally (`npm run dev`) on Olax Wi-Fi for direct hardware control.',
@@ -336,7 +359,7 @@ export function NetworkManagerView({
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
         <TealActionRow
           title={isBn ? 'রাউটার রিস্টার্ট করুন' : 'Restart'}
-          subtitle={isBn ? 'সংযোগ রিফ্রেশ করতে পুনরায় চালু করুন' : 'Reboot Olax M100 device'}
+          subtitle={isBn ? 'সংযোগ রিফ্রেশ করতে পুনরায় চালু করুন' : `Reboot ${state.deviceInfo.model || 'Olax router'}`}
           icon={<Power className="h-6 w-6" />}
           onClick={() => setActiveModal('reboot')}
           showChevron
@@ -414,13 +437,13 @@ export function NetworkManagerView({
       <ActionModal
         open={activeModal === 'reboot'}
         title={isBn ? 'রাউটার রিস্টার্ট করুন' : 'Restart Router'}
-        subtitle="OLAX M100"
+        subtitle={state.deviceInfo.model || 'Olax Router'}
         onClose={() => setActiveModal('none')}
       >
         <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-300">
           {isBn
-            ? 'আপনি কি সত্যিই Olax M100 রিস্টার্ট করতে চান? রিস্টার্ট চলাকালে কয়েক সেকেন্ড ইন্টারনেট ও Wi-Fi সংযোগ বন্ধ থাকবে।'
-            : 'Are you sure you want to reboot Olax M100? Internet and Wi-Fi will pause for a few seconds.'}
+            ? `আপনি কি সত্যিই ${state.deviceInfo.model || 'Olax রাউটারটি'} রিস্টার্ট করতে চান? রিস্টার্ট চলাকালে কয়েক সেকেন্ড ইন্টারনেট ও Wi-Fi সংযোগ বন্ধ থাকবে।`
+            : `Are you sure you want to reboot ${state.deviceInfo.model || 'your Olax router'}? Internet and Wi-Fi will pause for a few seconds.`}
         </p>
         <div className="mt-5 flex justify-end gap-2.5">
           <button
