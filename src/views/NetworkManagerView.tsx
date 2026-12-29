@@ -17,6 +17,7 @@ import { RouterState, SleepTimerOption, WifiPowerMode } from '../types';
 import { loginRouter, probeRouter } from '../utils/routerApi';
 import {
   computeLteBandHexMask,
+  encodeWifiPasswordBase64,
   mapWifiPowerToCoverage,
   parseBandwidthToSleepMinutes,
 } from '../utils/lteBands';
@@ -112,8 +113,8 @@ export function NetworkManagerView({
 
   const selectSleep = (next: SleepTimerOption) => {
     onUpdateBattery({ sleepTimer: next });
-    onForwardCommand('SET_WIFI_SLEEP_TIME', {
-      wifi_sleep_time: parseBandwidthToSleepMinutes(next),
+    onForwardCommand('SET_WIFI_SLEEP_INFO', {
+      sysIdleTimeToSleep: String(parseBandwidthToSleepMinutes(next)),
     });
     onNotify(
       isBn ? `Wi-Fi স্লিপ সময় সেট হয়েছে: ${formatSleep(next)}` : `Wi-Fi sleep set to ${formatSleep(next)}`
@@ -149,10 +150,12 @@ export function NetworkManagerView({
       return;
     }
     setPassError('');
-    onUpdateConnection({ adminPassword: newPassInput.trim() });
+    const oldVal = currentPassInput || state.connection.adminPassword || 'admin';
+    const newVal = newPassInput.trim();
+    onUpdateConnection({ adminPassword: newVal });
     onForwardCommand('CHANGE_PASSWORD', {
-      oldPassword: currentPassInput || state.connection.adminPassword || 'admin',
-      newPassword: newPassInput.trim(),
+      oldPassword: encodeWifiPasswordBase64(oldVal),
+      newPassword: encodeWifiPasswordBase64(newVal),
     });
     setCurrentPassInput('');
     setNewPassInput('');

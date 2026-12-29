@@ -618,6 +618,7 @@ export default function App() {
       return;
     }
 
+    // Exact Olax M100 com.js field mapping
     const encodedPass = encodeWifiPasswordBase64(next.password);
     const authMode =
       next.security === 'WPA3/WPA2-Mixed'
@@ -625,30 +626,59 @@ export default function App() {
         : next.security === 'WPA/WPA2-PSK'
           ? 'WPAPSKWPA2PSK'
           : 'WPA2PSK';
-    const payload = {
+    const defaultCipher = authMode === 'WPAPSKWPA2PSK' ? 'TKIPAES' : 'CCMP';
+
+    const buildSsid1Payload = (cipherVal: string, encodePass: boolean) => ({
       ssid: next.ssid,
-      SSID1: next.ssid,
+      broadcastSsidEnabled: next.hidden ? '1' : '0',
+      MAX_Access_num: String(next.maxUsers),
+      security_mode: authMode,
+      cipher: cipherVal,
+      security_shared_mode: cipherVal,
+      NoForwarding: '0',
+      show_qrcode_flag: '1',
+      passphrase: encodePass ? encodedPass : next.password,
+    });
+
+    const buildSsid2Payload = (cipherVal: string, encodePass: boolean) => ({
       m_SSID: next.ssid,
-      AuthMode: authMode,
-      HideSSID: next.hidden ? '1' : '0',
       m_HideSSID: next.hidden ? '1' : '0',
-      WPAPSK1_encode: encodedPass,
-      WPAPSK1: next.password,
-      passphrase: next.password,
-      MAX_Access_num: next.maxUsers,
-      Channel: next.channel === 'auto' ? '0' : next.channel,
-      m_ssid_enable: next.enabled ? '1' : '0',
-      wifiEnabled: next.enabled ? '1' : '0',
-      wifi_band: band === '5.8ghz' ? 'a' : 'b',
-      cipher: '1',
-    };
+      m_MAX_Access_num: String(next.maxUsers),
+      m_AuthMode: authMode,
+      cipher: cipherVal,
+      m_NoForwarding: '0',
+      m_show_qrcode_flag: '1',
+      security_shared_mode: cipherVal,
+      m_passphrase: encodePass ? encodedPass : next.password,
+    });
 
     void (async () => {
-      let res = await forwardIfLive('SET_WIFI_SSID1_SETTINGS', payload, true);
-      if (!res.ok && res.error !== 'UNREACHABLE') {
-        res = await forwardIfLive('SET_WIFI_INFO', payload, true);
+      const targetGoform =
+        band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
+      const buildPayload = band === '5.8ghz' ? buildSsid2Payload : buildSsid1Payload;
+
+      let res = await forwardIfLive(targetGoform, buildPayload(defaultCipher, true), true);
+      if (!res.ok && res.error === 'ROUTER_REJECTED') {
+        const altCipher = defaultCipher === 'CCMP' ? 'TKIPAES' : 'CCMP';
+        res = await forwardIfLive(targetGoform, buildPayload(altCipher, true), true);
       }
+      if (!res.ok && res.error === 'ROUTER_REJECTED') {
+        res = await forwardIfLive(targetGoform, buildPayload(defaultCipher, false), true);
+      }
+
       if (res.ok) {
+        // Also update radio enable & channel if changed via SET_WIFI_INFO
+        if (band === '2.4ghz') {
+          void forwardIfLive(
+            'SET_WIFI_INFO',
+            {
+              wifiEnabled: next.enabled ? '1' : '0',
+              MAX_Access_num: String(next.maxUsers),
+              selectedChannel: next.channel === 'auto' ? '0' : next.channel,
+            },
+            true
+          );
+        }
         lastWifiSaveAtRef.current = Date.now();
         setState((prev) => ({
           ...prev,
@@ -666,8 +696,8 @@ export default function App() {
             : res.detail || res.error || 'error';
         notify(
           isBn
-            ? `Wi-Fi পরিবর্তন ব্যর্থ (${rawCode}) — অ্যাডমিন লগইন/পাসওয়ার্ড যাচাই করুন।`
-            : `Wi-Fi update failed (${rawCode}) — verify admin login.`
+            ? `Wi-Fi পরিবর্তন ব্যর্থ (${rawCode}) — নেটওয়ার্ক ম্যানেজার → রাউটার IP ও লগইন থেকে সঠিক অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।`
+            : `Wi-Fi update failed (${rawCode}) — sign in under Network Manager → Router IP & Login.`
         );
       }
     })();
@@ -730,12 +760,28 @@ export default function App() {
         rsrp: bands.includes('B28') || bands.includes('B5') ? -79 : -84,
       },
     }));
-    void forwardIfLive('BAND_SELECT', {
-      is_gw_band: '0',
-      gw_band_mask: '0',
-      is_lte_band: '1',
-      lte_band_mask: hexMask,
-    });
+    const numericBands = bands
+      .map((b) => b.replace(/[^0-9]/g, ''))
+      .filter(Boolean)
+      .join(',');
+    void (async () => {
+      const freqRes = await forwardIfLive(
+        'SET_FREQ_BAND',
+        {
+          work_lte_band: auto ? '' : numericBands,
+          ping_google: '0',
+        },
+        true
+      );
+      if (!freqRes.ok && freqRes.error !== 'UNREACHABLE') {
+        await forwardIfLive('BAND_SELECT', {
+          is_gw_band: '0',
+          gw_band_mask: '0',
+          is_lte_band: '1',
+          lte_band_mask: hexMask,
+        });
+      }
+    })();
     notify(
       auto
         ? isBn
@@ -952,11 +998,14 @@ export default function App() {
                 autoBandSelection: next,
                 activeBands: next ? ['B3', 'B40'] : p.activeBands,
               }));
-              void forwardIfLive('BAND_SELECT', {
-                is_gw_band: '0',
-                gw_band_mask: '0',
-                is_lte_band: '1',
-                lte_band_mask: computeLteBandHexMask(state.lockedBands, next),
+              void forwardIfLive('SET_FREQ_BAND', {
+                work_lte_band: next
+                  ? ''
+                  : state.lockedBands
+                      .map((b) => b.replace(/[^0-9]/g, ''))
+                      .filter(Boolean)
+                      .join(','),
+                ping_google: '0',
               });
               notify(
                 next

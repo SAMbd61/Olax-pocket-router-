@@ -218,11 +218,15 @@ const ALLOWED_SET_GOFORMS = new Set([
   'DISCONNECT_NETWORK',
   'SET_WIFI_INFO',
   'SET_WIFI_SSID1_SETTINGS',
+  'SET_WIFI_SSID2_SETTINGS',
+  'SET_WIFI_SECURITY_INFO',
   'SET_WIFI_COVERAGE',
   'SET_WIFI_SLEEP_TIME',
+  'SET_WIFI_SLEEP_INFO',
   'SET_DEVICE_MODE',
   'SET_BEARER_PREFERENCE',
   'BAND_SELECT',
+  'SET_FREQ_BAND',
   'SET_NETWORK_BAND_LOCK',
   'APN_PROC_EX',
   'SET_DATA_ROAM',
@@ -477,7 +481,20 @@ app.post('/api/router/login', async (req, res) => {
 
     const attempts: Array<{ method: string; payload: Record<string, string> }> = [
       {
+        // Exact Olax M100 com.js LOGIN format: password only (Base64 encoded)
         method: 'base64',
+        payload: {
+          password: Buffer.from(cleanPass, 'utf8').toString('base64'),
+        },
+      },
+      {
+        method: 'plain',
+        payload: {
+          password: cleanPass,
+        },
+      },
+      {
+        method: 'base64_with_user',
         payload: {
           password: Buffer.from(cleanPass, 'utf8').toString('base64'),
           username: cleanUser,
@@ -490,19 +507,17 @@ app.post('/api/router/login', async (req, res) => {
         method: 'sha256_ld',
         payload: {
           password: sha256HexUpper(innerUpper + meta.LD),
-          username: cleanUser,
         },
       });
       attempts.push({
         method: 'sha256_ld_lower',
         payload: {
           password: sha256HexLower(sha256HexLower(cleanPass) + meta.LD),
-          username: cleanUser,
         },
       });
     }
     attempts.push({
-      method: 'plain',
+      method: 'plain_with_user',
       payload: {
         password: cleanPass,
         username: cleanUser,
