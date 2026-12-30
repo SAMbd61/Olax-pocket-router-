@@ -20,6 +20,7 @@ app.use(express.json({ limit: '150kb' }));
 const routerCookies = new Map<string, string>();
 const routerProtocol = new Map<string, 'reqproc' | 'goform'>();
 const routerLastAuth = new Map<string, { username: string; password: string }>();
+const routerAuthenticatedAt = new Map<string, number>();
 const AUTH_METHOD_CACHE_FILE = path.join(os.tmpdir(), 'olax-router-auth-method.json');
 
 function loadSavedAuthMethods(): Map<string, string> {
@@ -133,6 +134,11 @@ function rawRouterHttpRequest(
       },
       (res) => {
         saveSetCookiesFromNode(ip, res.headers['set-cookie']);
+        if (method === 'POST' && bodyStr?.includes('goformId=LOGIN')) {
+          const sc = res.headers['set-cookie'];
+          const count = Array.isArray(sc) ? sc.length : sc ? 1 : 0;
+          console.info(`[router/http] LOGIN status=${res.statusCode ?? 0} setCookieCount=${count}`);
+        }
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
         res.on('end', () => {
@@ -404,6 +410,11 @@ async function tryLoginRouter(
     2500
   ).catch(() => ({}))) as Record<string, string>;
 
+  // Some GoAhead/Demo-Webs builds issue the session cookie only on GET /index.html
+  if (!routerCookies.has(cleanIp)) {
+    await rawRouterHttpRequest(cleanIp, 'GET', '/index.html', undefined, 2000).catch(() => {});
+  }
+
   const model = detectOlaxModel(meta);
   const firmware = String(meta.wa_inner_version ?? meta.cr_version ?? '');
   const lockSec = Number(meta.login_lock_time ?? 0);
@@ -414,6 +425,7 @@ async function tryLoginRouter(
 
   if (String(meta.loginfo ?? '').toLowerCase() === 'ok' && !cleanPass) {
     routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
+    routerAuthenticatedAt.set(cleanIp, Date.now());
     return { ok: true, result: 'already_logged_in', method: 'session', model, firmware, lastResult: {} };
   }
 
@@ -467,10 +479,11 @@ async function tryLoginRouter(
     lastResult = result;
     const code = String(result.result ?? '');
     console.info(
-      `[router/login] ${cleanIp} method=${attempt.method} result=${code || 'empty'} model=${model} hasLD=${Boolean(meta.LD)} hasAD=${Boolean(token)}`
+      `[router/login] ${cleanIp} method=${attempt.method} result=${code || 'empty'} hasCookie=${routerCookies.has(cleanIp)} model=${model} hasLD=${Boolean(meta.LD)} hasAD=${Boolean(token)}`
     );
     if (code === '0' || code === 'success' || code === '4') {
       routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
+      routerAuthenticatedAt.set(cleanIp, Date.now());
       routerAuthMethod.set(cleanIp, attempt.method);
       persistAuthMethods(routerAuthMethod);
       return { ok: true, result: code, method: attempt.method, model, firmware, lastResult };
@@ -777,7 +790,7 @@ app.post('/api/router/session', (req, res) => {
   const cleanIp = ip.trim();
   res.json({
     ok: true,
-    hasSession: routerCookies.has(cleanIp),
+    hasSession: routerCookies.has(cleanIp) || routerAuthenticatedAt.has(cleanIp),
   });
 });
 
@@ -964,7 +977,20 @@ app.post('/api/router/set', async (req, res) => {
       }));
       routerCookies.delete(cleanIp);
       routerLastAuth.delete(cleanIp);
+      routerAuthenticatedAt.delete(cleanIp);
       res.json({ ok: true, data });
+      return;
+    }
+
+    const hasLocalSession = routerCookies.has(cleanIp) || routerAuthenticatedAt.has(cleanIp);
+    if (!hasLocalSession && goformId !== 'LOGIN') {
+      console.warn(`[router/set] ${goformId} blocked locally: no active router session for ${cleanIp}`);
+      res.status(200).json({
+        ok: false,
+        error: 'SESSION_MISSING',
+        detail: 'NO_ACTIVE_SESSION',
+        sessionMissing: true,
+      });
       return;
     }
 
@@ -972,27 +998,40 @@ app.post('/api/router/set', async (req, res) => {
     const data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
     const code = String(data.result ?? '');
 
-    if (
-      isWifiWrite ||
-      goformId.includes('MAC')
-    ) {
+    if (isWifiWrite || goformId.includes('MAC')) {
       const safeKeys = Object.keys(safeParams).filter((k) => !/pass|psk/i.test(k));
       console.info(
-        `[router/set] ${goformId} keys=[${safeKeys.join(',')}] -> result=${code || 'empty'} (raw=${typeof data.raw === 'string' ? data.raw.slice(0, 60) : 'json'})`
+        `[router/set] ${goformId} keys=[${safeKeys.join(',')}] -> result=${code || 'empty'} (hasCookie=${routerCookies.has(cleanIp)} hasAuth=${routerAuthenticatedAt.has(cleanIp)} raw=${JSON.stringify(data).slice(0, 120)})`
       );
     }
 
     if (isRejectedCode(code)) {
-      const sessionMissing = !routerCookies.has(cleanIp) || code === '1';
+      // Explicit rejection did not trigger Wi-Fi radio reload, so allow 1 safe fallback
+      if (isWifiWrite && code !== '1') {
+        routerLastWifiWriteAt.delete(cleanIp);
+      }
+      const logCheck = (await fetchRouterGet(cleanIp, 'loginfo', 2000).catch(() => ({}))) as Record<
+        string,
+        string
+      >;
+      const routerLoginfo = String(logCheck.loginfo ?? '').toLowerCase();
+      const sessionDead =
+        routerLoginfo === 'no' ||
+        (routerLoginfo !== 'ok' &&
+          !routerCookies.has(cleanIp) &&
+          !routerAuthenticatedAt.has(cleanIp));
+      if (sessionDead) {
+        routerAuthenticatedAt.delete(cleanIp);
+      }
       console.warn(
-        `[router/set] ${goformId} rejected: result=${code} sessionMissing=${sessionMissing}`
+        `[router/set] ${goformId} rejected: result=${code} loginfo=${routerLoginfo || 'unknown'} hasCookie=${routerCookies.has(cleanIp)} hasAuth=${routerAuthenticatedAt.has(cleanIp)} sessionDead=${sessionDead}`
       );
       res.status(200).json({
         ok: false,
         error: code === '1' ? 'AUTH_OR_REJECTED' : 'ROUTER_REJECTED',
         detail: `result=${code}`,
-        sessionMissing: !routerCookies.has(cleanIp),
-        data,
+        sessionMissing: sessionDead,
+        data: { ...data, routerLoginfo },
       });
       return;
     }

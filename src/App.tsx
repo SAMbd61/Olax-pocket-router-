@@ -864,8 +864,32 @@ export default function App() {
       } = { ok: false };
 
       try {
-        // Strictly 1 clean request — NO retry loops, NO follow-up SET_WIFI_INFO
+        // Primary: 1 clean request (SET_WIFI_SSID1_SETTINGS / SET_WIFI_SSID2_SETTINGS)
         res = await forwardIfLive(primaryGoform, payload, true);
+
+        // Fallback: ONLY if session is still alive and SET_WIFI_SSID*_SETTINGS returned explicit rejection
+        if (!res.ok && !res.sessionMissing && res.error === 'ROUTER_REJECTED') {
+          await new Promise((r) => window.setTimeout(r, 1000));
+          const infoPayload: Record<string, string | number | boolean> =
+            band === '5.8ghz'
+              ? {
+                  m_SSID: cleanSsid,
+                  m_HideSSID: next.hidden ? '1' : '0',
+                  m_MAX_Access_num: String(next.maxUsers),
+                  m_AuthMode: effectiveAuth,
+                  m_WPAPSK1: next.password,
+                  m_WPAPSK1_encode: encodedPass,
+                }
+              : {
+                  SSID1: cleanSsid,
+                  HideSSID: next.hidden ? '1' : '0',
+                  MAX_Access_num: String(next.maxUsers),
+                  AuthMode: effectiveAuth,
+                  WPAPSK1: next.password,
+                  WPAPSK1_encode: encodedPass,
+                };
+          res = await forwardIfLive('SET_WIFI_INFO', infoPayload, true);
+        }
       } finally {
         isCommandInFlightRef.current = false;
       }
