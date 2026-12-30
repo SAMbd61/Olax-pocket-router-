@@ -818,26 +818,36 @@ export default function App() {
     const encodedPass = encodeWifiPasswordBase64(next.password);
     const effectiveAuth =
       next.security === 'WPA/WPA2-PSK' ? 'WPAPSKWPA2PSK' : 'WPA2PSK';
+    // Confirmed from OLAX V1.1 js/wifi.js: cipher=1 for WPA2PSK, 2 for WPAPSKWPA2PSK
+    const cipherVal = effectiveAuth === 'WPA2PSK' ? '1' : '2';
     const safeNext: WifiBandConfig = { ...next, ssid: cleanSsid };
 
-    // Confirmed on OLAX V1.1: SET_WIFI_INFO returns {"result":"success"} directly
-    const infoPayload: Record<string, string | number | boolean> =
+    // Confirmed from OLAX V1.1 js/com.js (function cc / function bI)
+    const wifiCmd =
+      band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
+    const wifiPayload: Record<string, string | number | boolean> =
       band === '5.8ghz'
         ? {
             m_SSID: cleanSsid,
             m_HideSSID: next.hidden ? '1' : '0',
             m_MAX_Access_num: String(next.maxUsers),
             m_AuthMode: effectiveAuth,
-            m_WPAPSK1: next.password,
-            m_WPAPSK1_encode: encodedPass,
+            cipher: cipherVal,
+            m_NoForwarding: '0',
+            m_show_qrcode_flag: '1',
+            m_security_shared_mode: cipherVal,
+            m_passphrase: encodedPass,
           }
         : {
-            SSID1: cleanSsid,
-            HideSSID: next.hidden ? '1' : '0',
+            ssid: cleanSsid,
+            broadcastSsidEnabled: next.hidden ? '1' : '0',
             MAX_Access_num: String(next.maxUsers),
-            AuthMode: effectiveAuth,
-            WPAPSK1: next.password,
-            WPAPSK1_encode: encodedPass,
+            security_mode: effectiveAuth,
+            cipher: cipherVal,
+            NoForwarding: '0',
+            show_qrcode_flag: '1',
+            security_shared_mode: cipherVal,
+            passphrase: encodedPass,
           };
 
     void (async () => {
@@ -857,8 +867,8 @@ export default function App() {
       } = { ok: false };
 
       try {
-        // Strictly 1 clean SET_WIFI_INFO request
-        res = await forwardIfLive('SET_WIFI_INFO', infoPayload, true);
+        // Strictly 1 clean firmware Wi-Fi save request
+        res = await forwardIfLive(wifiCmd, wifiPayload, true);
       } finally {
         isCommandInFlightRef.current = false;
       }
@@ -1034,31 +1044,10 @@ export default function App() {
     whitelist: MacFilterEntry[]
   ) => {
     if (state.connection.mode !== 'live' || isCommandInFlightRef.current) return;
-    const modeCode = mode === 'off' ? '0' : mode === 'blacklist' ? '1' : '2';
-    const blackMacsComma = blacklist.map((e) => e.mac).join(',');
-    const whiteMacsComma = whitelist.map((e) => e.mac).join(',');
-    const blackMacsSemi = blacklist.map((e) => e.mac).join(';');
-    const whiteMacsSemi = whitelist.map((e) => e.mac).join(';');
-
-    // Keep to max 2 gentle requests so Demo-Webs never crashes or triggers lockouts
-    const attempts: Array<{ cmd: string; payload: Record<string, string | number | boolean> }> = [
-      {
-        cmd: 'WIFI_MAC_FILTER',
-        payload: {
-          ACL_mode: modeCode,
-          wifi_mac_black_list: blackMacsComma,
-          wifi_mac_white_list: whiteMacsComma,
-        },
-      },
-      {
-        cmd: 'WIFI_MAC_FILTER',
-        payload: {
-          ACL_mode: modeCode,
-          wifi_mac_black_list: blackMacsSemi,
-          wifi_mac_white_list: whiteMacsSemi,
-        },
-      },
-    ];
+    // Confirmed from OLAX V1.1 js/wifi.js: ACL_mode 0=off, 1=whitelist, 2=blacklist (semicolon-delimited)
+    const modeCode = mode === 'off' ? '0' : mode === 'whitelist' ? '1' : '2';
+    const blackMacs = blacklist.map((e) => e.mac).join(';');
+    const whiteMacs = whitelist.map((e) => e.mac).join(';');
 
     void (async () => {
       isCommandInFlightRef.current = true;
@@ -1071,14 +1060,15 @@ export default function App() {
       } = { ok: false };
 
       try {
-        for (const attempt of attempts) {
-          lastRes = await forwardIfLive(attempt.cmd, attempt.payload, true);
-          if (lastRes.ok) return;
-          if (lastRes.sessionMissing || lastRes.error !== 'ROUTER_REJECTED') {
-            break;
-          }
-          await new Promise((r) => window.setTimeout(r, 400));
-        }
+        lastRes = await forwardIfLive(
+          'WIFI_MAC_FILTER',
+          {
+            ACL_mode: modeCode,
+            wifi_mac_black_list: blackMacs,
+            wifi_mac_white_list: whiteMacs,
+          },
+          true
+        );
       } finally {
         isCommandInFlightRef.current = false;
       }
