@@ -999,9 +999,17 @@ app.post('/api/router/set', async (req, res) => {
     const code = String(data.result ?? '');
 
     if (isWifiWrite || goformId.includes('MAC')) {
-      const safeKeys = Object.keys(safeParams).filter((k) => !/pass|psk/i.test(k));
+      const safePairs = Object.entries(safeParams)
+        .filter(([k]) => !/pass|psk|key/i.test(k))
+        .map(([k, v]) => `${k}=${String(v)}`);
+      const passEntry = Object.entries(safeParams).find(([k]) => /passphrase|wpapsk1$/i.test(k));
+      if (passEntry) {
+        const pv = String(passEntry[1]);
+        const looksB64 = /^[A-Za-z0-9+/]+=*$/.test(pv) && pv.length >= 12 && pv.length % 4 === 0 && pv.includes('=');
+        safePairs.push(`${passEntry[0]}Len=${pv.length}`, `passLooksB64=${looksB64}`);
+      }
       console.info(
-        `[router/set] ${goformId} keys=[${safeKeys.join(',')}] -> result=${code || 'empty'} (hasCookie=${routerCookies.has(cleanIp)} hasAuth=${routerAuthenticatedAt.has(cleanIp)} raw=${JSON.stringify(data).slice(0, 120)})`
+        `[router/set] ${goformId} {${safePairs.join(',')}} -> result=${code || 'empty'} (hasCookie=${routerCookies.has(cleanIp)} hasAuth=${routerAuthenticatedAt.has(cleanIp)} raw=${JSON.stringify(data).slice(0, 120)})`
       );
     }
 

@@ -825,7 +825,9 @@ export default function App() {
     // Confirmed from OLAX V1.1 js/com.js (function cc / function bI)
     const wifiCmd =
       band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
-    const wifiPayload: Record<string, string | number | boolean> =
+    const buildWifiPayload = (
+      passValue: string
+    ): Record<string, string | number | boolean> =>
       band === '5.8ghz'
         ? {
             m_SSID: cleanSsid,
@@ -836,7 +838,7 @@ export default function App() {
             m_NoForwarding: '0',
             m_show_qrcode_flag: '1',
             m_security_shared_mode: cipherVal,
-            m_passphrase: encodedPass,
+            m_passphrase: passValue,
           }
         : {
             ssid: cleanSsid,
@@ -847,7 +849,7 @@ export default function App() {
             NoForwarding: '0',
             show_qrcode_flag: '1',
             security_shared_mode: cipherVal,
-            passphrase: encodedPass,
+            passphrase: passValue,
           };
 
     void (async () => {
@@ -867,8 +869,19 @@ export default function App() {
       } = { ok: false };
 
       try {
-        // Strictly 1 clean firmware Wi-Fi save request
-        res = await forwardIfLive(wifiCmd, wifiPayload, true);
+        // Primary: Base64 passphrase (matches com.js when PASSWORD_ENCODE=true)
+        res = await forwardIfLive(wifiCmd, buildWifiPayload(encodedPass), true);
+        // Single safe fallback ONLY on explicit JSON rejection (never on drop/timeout/auth lock):
+        // handles firmware builds where PASSWORD_ENCODE=false (expects plaintext passphrase)
+        if (
+          !res.ok &&
+          res.error === 'ROUTER_REJECTED' &&
+          !res.sessionMissing &&
+          encodedPass !== next.password
+        ) {
+          await new Promise((r) => window.setTimeout(r, 500));
+          res = await forwardIfLive(wifiCmd, buildWifiPayload(next.password), true);
+        }
       } finally {
         isCommandInFlightRef.current = false;
       }
