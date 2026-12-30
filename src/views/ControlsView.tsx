@@ -92,7 +92,11 @@ export function ControlsView({
 
       <TealActionRow
         title={isBn ? 'কন্ট্রোল ও MAC ফিল্টার' : 'Controls'}
-        subtitle={isBn ? 'ট্যাপ করে মোড পরিবর্তন করুন' : 'Tap to cycle MAC mode'}
+        subtitle={
+          isBn
+            ? `ব্ল্যাকলিস্ট ${state.macBlacklist.length} · হোয়াইটলিস্ট ${state.macWhitelist.length} (ট্যাপ করুন)`
+            : `Blacklist ${state.macBlacklist.length} · Whitelist ${state.macWhitelist.length} (tap to cycle)`
+        }
         valueLabel={
           isBn
             ? MAC_LABELS[state.macFilterMode].bn

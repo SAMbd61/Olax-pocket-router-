@@ -17,6 +17,10 @@ export type NetworkMode = 'auto' | '4g_only' | '3g_only';
 export type WifiBandKey = '2.4ghz' | '5.8ghz';
 export type SecurityMode = 'WPA2-PSK' | 'WPA/WPA2-PSK' | 'WPA3/WPA2-Mixed';
 export type MacFilterMode = 'off' | 'blacklist' | 'whitelist';
+export interface MacFilterEntry {
+  mac: string;
+  label: string;
+}
 export type SpeedLimitOption = 'unlimited' | '10' | '5' | '2';
 export type GlobalSpeedLimit = 'full' | '20' | '10' | '5';
 export type SleepTimerOption = 'never' | '10' | '15' | '30' | '60';
@@ -155,6 +159,8 @@ export interface RouterState {
     '5.8ghz': WifiBandConfig;
   };
   macFilterMode: MacFilterMode;
+  macBlacklist: MacFilterEntry[];
+  macWhitelist: MacFilterEntry[];
   apns: ApnProfile[];
   devices: ConnectedDevice[];
   sms: SmsMessage[];

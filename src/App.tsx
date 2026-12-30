@@ -11,6 +11,7 @@ import {
 import {
   ApnProfile,
   GlobalSpeedLimit,
+  MacFilterEntry,
   MacFilterMode,
   NavTab,
   RouterState,
@@ -27,6 +28,7 @@ import {
   checkRouterSession,
   probeRouter,
   RawRouterStation,
+  routerGetCommand,
   routerSetCommand,
   syncRouterStatus,
 } from './utils/routerApi';
@@ -126,6 +128,14 @@ function loadInitialState(): RouterState {
         ...INITIAL_ROUTER_STATE.deviceInfo,
         ...(parsed.deviceInfo ?? {}),
       },
+      macBlacklist: Array.isArray(parsed.macBlacklist)
+        ? parsed.macBlacklist
+        : Array.isArray(parsed.devices)
+          ? parsed.devices
+              .filter((d) => d.blocked)
+              .map((d) => ({ mac: d.mac.toUpperCase(), label: d.nickname || d.hostname }))
+          : [],
+      macWhitelist: Array.isArray(parsed.macWhitelist) ? parsed.macWhitelist : [],
       apns:
         Array.isArray(parsed.apns) && parsed.apns.length > 0
           ? parsed.apns
@@ -867,32 +877,35 @@ export default function App() {
         sessionMissing?: boolean;
         data?: Record<string, unknown>;
       } = { ok: false };
-      let succeededCmd = primaryGoform;
+      let succeededAttempt: { cmd: string; payload: Record<string, string | number | boolean> } | null =
+        null;
 
       for (const attempt of attempts) {
         res = await forwardIfLive(attempt.cmd, attempt.payload, true);
         if (res.ok) {
-          succeededCmd = attempt.cmd;
+          succeededAttempt = attempt;
           break;
         }
         // Stop immediately on network unreachable or missing server session
-        if (res.sessionMissing || (res.error !== 'ROUTER_REJECTED' && res.error !== 'AUTH_OR_REJECTED')) {
+        if (
+          res.sessionMissing ||
+          (res.error !== 'ROUTER_REJECTED' && res.error !== 'AUTH_OR_REJECTED')
+        ) {
           break;
         }
       }
 
-      if (res.ok) {
-        // 1. If primary goform succeeded, also commit security/passphrase table for instant PSK sync
-        if (succeededCmd === primaryGoform) {
+      if (res.ok && succeededAttempt) {
+        // 1. If primary goform succeeded, also commit security/passphrase table using the SAME payload
+        if (succeededAttempt.cmd === primaryGoform) {
           await pause(250);
-          const secParams = buildBandPayload(
-            authMode === 'WPA2WPA3' ? 'WPA2PSK' : authMode,
-            defaultCipher,
+          const secRes = await forwardIfLive(
+            'SET_WIFI_SECURITY_INFO',
+            succeededAttempt.payload,
             true
           );
-          const secRes = await forwardIfLive('SET_WIFI_SECURITY_INFO', secParams, true);
           if (!secRes.ok && secRes.error === 'ROUTER_REJECTED') {
-            await forwardIfLive(altSecGoform, secParams, true);
+            await forwardIfLive(altSecGoform, succeededAttempt.payload, true);
           }
         }
 
@@ -922,6 +935,7 @@ export default function App() {
 
         // 3. Reload ONLY the Wi-Fi radio (no full router power off/on needed)
         await pause(250);
+        let radioReloadAccepted = false;
         const reloadCandidates: Array<[string, Record<string, string | number | boolean>]> = [
           ['RESTART_WIFI', { wifi_restart: '1' }],
           ['WIFI_RESTART', {}],
@@ -930,17 +944,66 @@ export default function App() {
         ];
         for (const [cmd, payload] of reloadCandidates) {
           const reloadRes = await forwardIfLive(cmd, payload, true);
-          if (reloadRes.ok || reloadRes.error !== 'ROUTER_REJECTED') {
+          if (reloadRes.ok) {
+            radioReloadAccepted = true;
+            break;
+          }
+          // Connection drop means the router dropped Wi-Fi to apply the change immediately
+          if (reloadRes.error !== 'ROUTER_REJECTED') {
+            radioReloadAccepted = true;
             break;
           }
         }
 
+        // 4. Verify real state directly from the router
+        await pause(350);
+        const readCmd =
+          band === '5.8ghz'
+            ? 'm_SSID,m_WPAPSK1,m_WPAPSK1_encode,m_AuthMode'
+            : 'SSID1,WPAPSK1,WPAPSK1_encode,AuthMode';
+        const readback =
+          state.connection.mode === 'live'
+            ? await routerGetCommand(state.connection.gatewayIp, readCmd)
+            : { ok: false, data: undefined };
+
+        const rd = readback.data;
+        const liveSsid = rd ? (band === '5.8ghz' ? rd.m_SSID : rd.SSID1) : undefined;
+        const livePass = rd
+          ? band === '5.8ghz'
+            ? decodeRouterPassword(rd.m_WPAPSK1, rd.m_WPAPSK1_encode)
+            : decodeRouterPassword(rd.WPAPSK1, rd.WPAPSK1_encode)
+          : null;
+        const ssidMatched = liveSsid === undefined || liveSsid === next.ssid;
+        const passMatched = livePass === null || livePass === next.password;
+
+        if (readback.ok && (!ssidMatched || !passMatched)) {
+          lastWifiSaveAtRef.current = 0;
+          setState((prev) => ({
+            ...prev,
+            wifi: { ...prev.wifi, [band]: prevBandState },
+          }));
+          notify(
+            isBn
+              ? `রাউটার নতুন Wi-Fi নাম/পাসওয়ার্ড সংরক্ষণ করেনি (বর্তমান: ${liveSsid || '—'})। Termux লগ দেখুন বা অ্যাডমিন পাসওয়ার্ড যাচাই করুন।`
+              : `Router did not persist the new Wi-Fi settings (current: ${liveSsid || '—'}). Check Termux logs.`
+          );
+          return;
+        }
+
         lastWifiSaveAtRef.current = Date.now();
-        notify(
-          isBn
-            ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi নাম ও পাসওয়ার্ড সেভ ও অ্যাপ্লাই হয়েছে। নতুন তথ্য দিয়ে Wi-Fi পুনরায় যুক্ত করুন।`
-            : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved and applied. Reconnect using the new name/password.`
-        );
+        if (radioReloadAccepted) {
+          notify(
+            isBn
+              ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi নাম ও পাসওয়ার্ড সেভ ও অ্যাপ্লাই হয়েছে। নতুন তথ্য দিয়ে Wi-Fi পুনরায় যুক্ত করুন।`
+              : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved and applied. Reconnect using the new name/password.`
+          );
+        } else {
+          notify(
+            isBn
+              ? 'রাউটার সেটিংস সেভ করেছে, কিন্তু শুধু Wi-Fi রিলোড কমান্ড নেয়নি। সাথে সাথে চালু করতে একবার Reboot দিন।'
+              : 'Router saved the settings, but rejected Wi-Fi-only reload. Reboot once to apply immediately.'
+          );
+        }
       } else {
         // Revert optimistic UI state so the user always sees the true router configuration
         lastWifiSaveAtRef.current = 0;
@@ -1084,25 +1147,39 @@ export default function App() {
     });
   };
 
+  const pushMacFilter = (
+    mode: MacFilterMode,
+    blacklist: MacFilterEntry[],
+    whitelist: MacFilterEntry[]
+  ) => {
+    const activeList =
+      mode === 'blacklist'
+        ? blacklist
+        : mode === 'whitelist'
+          ? whitelist
+          : [];
+    void forwardIfLive('WIFI_MAC_FILTER', {
+      mac_filter_mode: mode === 'off' ? '0' : mode === 'blacklist' ? '1' : '2',
+      mac_filter_list: activeList.map((e) => e.mac).join(';'),
+    });
+  };
+
   const handleCycleMacFilter = () => {
     setState((prev) => {
       const idx = MAC_CYCLE.indexOf(prev.macFilterMode);
       const next = MAC_CYCLE[(idx + 1) % MAC_CYCLE.length];
-      const macList = prev.devices
-        .filter((d) => d.blocked)
-        .map((d) => d.mac)
-        .join(';');
-      void forwardIfLive('WIFI_MAC_FILTER', {
-        mac_filter_mode: next === 'off' ? '0' : next === 'blacklist' ? '1' : '2',
-        mac_filter_list: macList,
-      });
-      notify(isBn ? `MAC ফিল্টার: ${next}` : `MAC Filter: ${next}`);
+      pushMacFilter(next, prev.macBlacklist, prev.macWhitelist);
+      notify(
+        isBn
+          ? `MAC ফিল্টার: ${next === 'off' ? 'বন্ধ' : next === 'blacklist' ? 'ব্ল্যাকলিস্ট' : 'হোয়াইটলিস্ট'}`
+          : `MAC Filter: ${next}`
+      );
       return { ...prev, macFilterMode: next };
     });
   };
 
   const pageTitles: Record<NavTab, { bn: string; en: string }> = {
-    home: { bn: 'Olax pocket router', en: 'Olax pocket router' },
+    home: { bn: 'Olax', en: 'Olax' },
     network_manager: { bn: 'নেটওয়ার্ক ম্যানেজার', en: 'Network Manager' },
     wifi: { bn: 'ওয়াই-ফাই সেটিংস', en: 'Wi-Fi Settings' },
     controls: { bn: 'কন্ট্রোল ও লিমিট', en: 'Controls and Restrictions' },
@@ -1132,7 +1209,6 @@ export default function App() {
         <MatrixBackground theme={state.theme} />
         <RouterLoginGate
           gatewayIp={state.connection.gatewayIp}
-          detectedModel={state.deviceInfo.model}
           language={state.language}
           theme={state.theme}
           isLocalHost={isLocalOrLanHost()}
@@ -1517,27 +1593,49 @@ export default function App() {
             state={state}
             onToggleBlock={(deviceId) => {
               setState((p) => {
-                const updated = p.devices.map((d) =>
-                  d.id === deviceId
+                const target = p.devices.find((d) => d.id === deviceId);
+                if (!target) return p;
+                const mac = target.mac.toUpperCase();
+                const isBlacklisted = p.macBlacklist.some((e) => e.mac.toUpperCase() === mac);
+                const nextBlacklist = isBlacklisted
+                  ? p.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac)
+                  : [{ mac, label: target.nickname || target.hostname }, ...p.macBlacklist];
+                const nextWhitelist = isBlacklisted
+                  ? p.macWhitelist
+                  : p.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
+                const nextMode: MacFilterMode = isBlacklisted
+                  ? p.macFilterMode
+                  : p.macFilterMode === 'off'
+                    ? 'blacklist'
+                    : p.macFilterMode;
+                const updatedDevices = p.devices.map((d) =>
+                  d.mac.toUpperCase() === mac
                     ? {
                         ...d,
-                        blocked: !d.blocked,
-                        currentDownMbps: !d.blocked ? 0 : 2.4,
-                        currentUpMbps: !d.blocked ? 0 : 0.6,
+                        blocked: !isBlacklisted,
+                        currentDownMbps: !isBlacklisted ? 0 : d.currentDownMbps,
+                        currentUpMbps: !isBlacklisted ? 0 : d.currentUpMbps,
                       }
                     : d
                 );
-                const macList = updated
-                  .filter((d) => d.blocked)
-                  .map((d) => d.mac)
-                  .join(';');
-                void forwardIfLive('WIFI_MAC_FILTER', {
-                  mac_filter_mode: p.macFilterMode === 'whitelist' ? '2' : '1',
-                  mac_filter_list: macList,
-                });
-                return { ...p, devices: updated, macFilterMode: p.macFilterMode === 'off' ? 'blacklist' : p.macFilterMode };
+                pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
+                notify(
+                  isBlacklisted
+                    ? isBn
+                      ? `${target.nickname} ব্ল্যাকলিস্ট থেকে সরানো হয়েছে`
+                      : `${target.nickname} removed from blacklist`
+                    : isBn
+                      ? `${target.nickname} ব্ল্যাকলিস্টে যোগ হয়েছে`
+                      : `${target.nickname} added to blacklist`
+                );
+                return {
+                  ...p,
+                  devices: updatedDevices,
+                  macBlacklist: nextBlacklist,
+                  macWhitelist: nextWhitelist,
+                  macFilterMode: nextMode,
+                };
               });
-              notify(isBn ? 'ডিভাইসের অ্যাক্সেস আপডেট হয়েছে' : 'Device access updated');
             }}
             onRenameDevice={(deviceId, nickname) => {
               setState((p) => ({
@@ -1565,50 +1663,117 @@ export default function App() {
             }}
             onSetMacFilterMode={(mode) => {
               setState((p) => {
-                const macList = p.devices
-                  .filter((d) => d.blocked)
-                  .map((d) => d.mac)
-                  .join(';');
-                void forwardIfLive('WIFI_MAC_FILTER', {
-                  mac_filter_mode: mode === 'off' ? '0' : mode === 'blacklist' ? '1' : '2',
-                  mac_filter_list: macList,
-                });
+                pushMacFilter(mode, p.macBlacklist, p.macWhitelist);
                 return { ...p, macFilterMode: mode };
               });
-              notify(isBn ? 'MAC ফিল্টার আপডেট হয়েছে' : 'MAC filter updated');
+              notify(
+                isBn
+                  ? `MAC ফিল্টার: ${mode === 'off' ? 'বন্ধ' : mode === 'blacklist' ? 'ব্ল্যাকলিস্ট' : 'হোয়াইটলিস্ট'}`
+                  : `MAC filter set to ${mode}`
+              );
             }}
-            onAddManualMac={(nickname, mac) => {
+            onAddToBlacklist={(label, rawMac) => {
+              const mac = rawMac.trim().toUpperCase().replace(/-/g, ':');
               setState((p) => {
-                if (p.devices.some((d) => d.mac.toUpperCase() === mac.toUpperCase())) {
-                  notify(isBn ? 'এই MAC ঠিকানাটি তালিকায় আছে।' : 'This MAC address already exists.');
+                if (p.macBlacklist.some((e) => e.mac.toUpperCase() === mac)) {
+                  notify(
+                    isBn
+                      ? 'এই MAC ঠিকানাটি আগেই ব্ল্যাকলিস্টে আছে।'
+                      : 'This MAC is already in the blacklist.'
+                  );
                   return p;
                 }
-                const newDevice = {
-                  id: `dev-manual-${Date.now()}`,
-                  hostname: 'Manual-MAC',
-                  nickname,
-                  deviceType: 'iot' as const,
-                  ip: '—',
-                  mac,
-                  band: '2.4ghz' as const,
-                  connectedSinceMinutes: 0,
-                  signalRssi: -70,
-                  currentDownMbps: 0,
-                  currentUpMbps: 0,
-                  usedMb: 0,
-                  blocked: true,
-                  speedLimitMbps: 'unlimited' as const,
+                const nextBlacklist: MacFilterEntry[] = [
+                  { mac, label: label.trim() || 'Blocked Device' },
+                  ...p.macBlacklist,
+                ];
+                const nextWhitelist = p.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
+                const nextMode: MacFilterMode = p.macFilterMode === 'off' ? 'blacklist' : p.macFilterMode;
+                const updatedDevices = p.devices.map((d) =>
+                  d.mac.toUpperCase() === mac
+                    ? { ...d, blocked: true, currentDownMbps: 0, currentUpMbps: 0 }
+                    : d
+                );
+                pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
+                notify(
+                  isBn ? `${mac} ব্ল্যাকলিস্টে যোগ হয়েছে` : `${mac} added to blacklist`
+                );
+                return {
+                  ...p,
+                  devices: updatedDevices,
+                  macBlacklist: nextBlacklist,
+                  macWhitelist: nextWhitelist,
+                  macFilterMode: nextMode,
                 };
-                const updated = [newDevice, ...p.devices];
-                void forwardIfLive('WIFI_MAC_FILTER', {
-                  mac_filter_mode: '1',
-                  mac_filter_list: updated
-                    .filter((d) => d.blocked)
-                    .map((d) => d.mac)
-                    .join(';'),
-                });
-                notify(isBn ? `${mac} ব্লক তালিকায় যোগ হয়েছে` : `${mac} added to block list`);
-                return { ...p, devices: updated, macFilterMode: 'blacklist' };
+              });
+            }}
+            onRemoveFromBlacklist={(rawMac) => {
+              const mac = rawMac.trim().toUpperCase();
+              setState((p) => {
+                const nextBlacklist = p.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac);
+                const updatedDevices = p.devices.map((d) =>
+                  d.mac.toUpperCase() === mac ? { ...d, blocked: false } : d
+                );
+                if (p.macFilterMode === 'blacklist') {
+                  pushMacFilter('blacklist', nextBlacklist, p.macWhitelist);
+                }
+                notify(
+                  isBn ? `${mac} ব্ল্যাকলিস্ট থেকে সরানো হয়েছে` : `${mac} removed from blacklist`
+                );
+                return {
+                  ...p,
+                  devices: updatedDevices,
+                  macBlacklist: nextBlacklist,
+                };
+              });
+            }}
+            onAddToWhitelist={(label, rawMac) => {
+              const mac = rawMac.trim().toUpperCase().replace(/-/g, ':');
+              setState((p) => {
+                if (p.macWhitelist.some((e) => e.mac.toUpperCase() === mac)) {
+                  notify(
+                    isBn
+                      ? 'এই MAC ঠিকানাটি আগেই হোয়াইটলিস্টে আছে।'
+                      : 'This MAC is already in the whitelist.'
+                  );
+                  return p;
+                }
+                const nextWhitelist: MacFilterEntry[] = [
+                  { mac, label: label.trim() || 'Allowed Device' },
+                  ...p.macWhitelist,
+                ];
+                const nextBlacklist = p.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac);
+                const nextMode: MacFilterMode = p.macFilterMode === 'off' ? 'whitelist' : p.macFilterMode;
+                const updatedDevices = p.devices.map((d) =>
+                  d.mac.toUpperCase() === mac ? { ...d, blocked: false } : d
+                );
+                pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
+                notify(
+                  isBn ? `${mac} হোয়াইটলিস্টে যোগ হয়েছে` : `${mac} added to whitelist`
+                );
+                return {
+                  ...p,
+                  devices: updatedDevices,
+                  macBlacklist: nextBlacklist,
+                  macWhitelist: nextWhitelist,
+                  macFilterMode: nextMode,
+                };
+              });
+            }}
+            onRemoveFromWhitelist={(rawMac) => {
+              const mac = rawMac.trim().toUpperCase();
+              setState((p) => {
+                const nextWhitelist = p.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
+                if (p.macFilterMode === 'whitelist') {
+                  pushMacFilter('whitelist', p.macBlacklist, nextWhitelist);
+                }
+                notify(
+                  isBn ? `${mac} হোয়াইটলিস্ট থেকে সরানো হয়েছে` : `${mac} removed from whitelist`
+                );
+                return {
+                  ...p,
+                  macWhitelist: nextWhitelist,
+                };
               });
             }}
           />

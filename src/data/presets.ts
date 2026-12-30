@@ -227,6 +227,8 @@ export const INITIAL_ROUTER_STATE: RouterState = {
     },
   },
   macFilterMode: 'off',
+  macBlacklist: [],
+  macWhitelist: [],
   apns: [],
   devices: [],
   sms: [],

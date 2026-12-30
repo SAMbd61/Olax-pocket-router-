@@ -14,7 +14,6 @@ import { loginRouter, probeRouter } from '../utils/routerApi';
 
 interface RouterLoginGateProps {
   gatewayIp: string;
-  detectedModel: string;
   language: Language;
   theme: ThemeMode;
   isLocalHost: boolean;
@@ -31,7 +30,6 @@ interface RouterLoginGateProps {
 
 export function RouterLoginGate({
   gatewayIp,
-  detectedModel,
   language,
   theme,
   isLocalHost,
@@ -164,12 +162,8 @@ export function RouterLoginGate({
           </div>
         </div>
         <h1 className="mt-4 font-display text-3xl font-bold tracking-tight text-slate-900 drop-shadow-[0_1px_6px_rgba(255,255,255,0.85)] dark:text-white dark:drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)]">
-          Olax pocket router
+          Olax
         </h1>
-        <p className="mt-1 text-xs font-semibold text-slate-700 dark:text-slate-200">
-          {detectedModel && detectedModel !== 'Olax Router' ? `${detectedModel} · ` : ''}
-          {isBn ? 'রাউটার অ্যাডমিন লগইন' : 'Router Admin Login'}
-        </p>
       </div>
 
       {/* Frosted RGB Glass Login Card */}

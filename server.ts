@@ -559,6 +559,12 @@ async function postRouterSetPath(
   if (status === 404 || (cleaned.startsWith('<') && (status < 200 || status >= 300))) {
     throw new Error(`HTTP ${status} on ${endpointPath}`);
   }
+  if (!cleaned || cleaned.startsWith('<')) {
+    return {
+      status,
+      data: { result: 'failure', raw: cleaned.slice(0, 120) || 'EMPTY_RESPONSE' },
+    };
+  }
   try {
     return { status, data: JSON.parse(cleaned) as Record<string, unknown> };
   } catch {
@@ -919,6 +925,16 @@ app.post('/api/router/set', async (req, res) => {
           if (!isRejectedCode(code)) break;
         }
       }
+    }
+
+    if (
+      goformId.includes('WIFI') ||
+      goformId.includes('SSID') ||
+      goformId === 'APPLY_WIFI'
+    ) {
+      console.info(
+        `[router/set] ${goformId} -> result=${code || 'empty'} (raw=${typeof data.raw === 'string' ? data.raw.slice(0, 60) : 'json'})`
+      );
     }
 
     if (isRejectedCode(code)) {
