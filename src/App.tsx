@@ -818,32 +818,25 @@ export default function App() {
     const encodedPass = encodeWifiPasswordBase64(next.password);
     const effectiveAuth =
       next.security === 'WPA/WPA2-PSK' ? 'WPAPSKWPA2PSK' : 'WPA2PSK';
-    // ZTE / Olax M100 expects AES (or TKIPAES), never CCMP
-    const cipherVal = effectiveAuth === 'WPAPSKWPA2PSK' ? 'TKIPAES' : 'AES';
-    // ZTE / Olax M100: broadcastSsidEnabled=1 means VISIBLE, 0 means HIDDEN
-    const broadcastVal = next.hidden ? '0' : '1';
     const safeNext: WifiBandConfig = { ...next, ssid: cleanSsid };
 
-    const primaryGoform =
-      band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
-    const payload: Record<string, string | number | boolean> =
+    // Confirmed on OLAX V1.1: SET_WIFI_INFO returns {"result":"success"} directly
+    const infoPayload: Record<string, string | number | boolean> =
       band === '5.8ghz'
         ? {
             m_SSID: cleanSsid,
             m_HideSSID: next.hidden ? '1' : '0',
             m_MAX_Access_num: String(next.maxUsers),
             m_AuthMode: effectiveAuth,
-            m_security_shared_mode: cipherVal,
-            m_passphrase: next.password,
+            m_WPAPSK1: next.password,
             m_WPAPSK1_encode: encodedPass,
           }
         : {
-            ssid: cleanSsid,
-            broadcastSsidEnabled: broadcastVal,
+            SSID1: cleanSsid,
+            HideSSID: next.hidden ? '1' : '0',
             MAX_Access_num: String(next.maxUsers),
-            security_mode: effectiveAuth,
-            security_shared_mode: cipherVal,
-            passphrase: next.password,
+            AuthMode: effectiveAuth,
+            WPAPSK1: next.password,
             WPAPSK1_encode: encodedPass,
           };
 
@@ -864,32 +857,8 @@ export default function App() {
       } = { ok: false };
 
       try {
-        // Primary: 1 clean request (SET_WIFI_SSID1_SETTINGS / SET_WIFI_SSID2_SETTINGS)
-        res = await forwardIfLive(primaryGoform, payload, true);
-
-        // Fallback: ONLY if session is still alive and SET_WIFI_SSID*_SETTINGS returned explicit rejection
-        if (!res.ok && !res.sessionMissing && res.error === 'ROUTER_REJECTED') {
-          await new Promise((r) => window.setTimeout(r, 1000));
-          const infoPayload: Record<string, string | number | boolean> =
-            band === '5.8ghz'
-              ? {
-                  m_SSID: cleanSsid,
-                  m_HideSSID: next.hidden ? '1' : '0',
-                  m_MAX_Access_num: String(next.maxUsers),
-                  m_AuthMode: effectiveAuth,
-                  m_WPAPSK1: next.password,
-                  m_WPAPSK1_encode: encodedPass,
-                }
-              : {
-                  SSID1: cleanSsid,
-                  HideSSID: next.hidden ? '1' : '0',
-                  MAX_Access_num: String(next.maxUsers),
-                  AuthMode: effectiveAuth,
-                  WPAPSK1: next.password,
-                  WPAPSK1_encode: encodedPass,
-                };
-          res = await forwardIfLive('SET_WIFI_INFO', infoPayload, true);
-        }
+        // Strictly 1 clean SET_WIFI_INFO request
+        res = await forwardIfLive('SET_WIFI_INFO', infoPayload, true);
       } finally {
         isCommandInFlightRef.current = false;
       }
