@@ -7,8 +7,9 @@ import {
   UserCog,
   Users,
 } from 'lucide-react';
-import { GlobalSpeedLimit, MacFilterMode, NavTab, RouterState } from '../types';
+import { MacFilterMode, NavTab, RouterState } from '../types';
 import { TealActionRow } from '../components/TealActionRow';
+import { formatSpeedLimit, isUnlimitedSpeed } from '../utils/speedLimit';
 
 interface ControlsViewProps {
   state: RouterState;
@@ -16,13 +17,6 @@ interface ControlsViewProps {
   onCycleSpeedLimit: () => void;
   onCycleMacFilter: () => void;
 }
-
-const SPEED_LABELS: Record<GlobalSpeedLimit, { bn: string; en: string }> = {
-  full: { bn: 'ফুল স্পিড', en: 'Full Speed' },
-  '20': { bn: '20 Mbps', en: '20 Mbps' },
-  '10': { bn: '10 Mbps', en: '10 Mbps' },
-  '5': { bn: '5 Mbps', en: '5 Mbps' },
-};
 
 const MAC_LABELS: Record<MacFilterMode, { bn: string; en: string }> = {
   off: { bn: 'বন্ধ', en: 'Off' },
@@ -39,6 +33,14 @@ export function ControlsView({
   const isBn = state.language === 'bn';
   const activeCount = state.devices.filter((d) => !d.blocked).length;
   const blockedCount = state.devices.filter((d) => d.blocked).length;
+  const globalSpeedLabel =
+    isUnlimitedSpeed(state.globalSpeedLimit) && isUnlimitedSpeed(state.globalUploadLimit)
+      ? isBn
+        ? 'আনলিমিটেড'
+        : 'Unlimited'
+      : isUnlimitedSpeed(state.globalUploadLimit)
+        ? `↓ ${formatSpeedLimit(state.globalSpeedLimit, state.language, true)}`
+        : `↓ ${formatSpeedLimit(state.globalSpeedLimit, state.language, true)} · ↑ ${formatSpeedLimit(state.globalUploadLimit, state.language, true)}`;
 
   return (
     <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
@@ -57,11 +59,7 @@ export function ControlsView({
       <TealActionRow
         title={isBn ? 'ইন্টারনেট স্পিড লিমিট' : 'Internet Speed Limit'}
         subtitle={isBn ? 'গতি পরিবর্তন করতে ট্যাপ করুন' : 'Tap to cycle global cap'}
-        valueLabel={
-          isBn
-            ? SPEED_LABELS[state.globalSpeedLimit].bn
-            : SPEED_LABELS[state.globalSpeedLimit].en
-        }
+        valueLabel={globalSpeedLabel}
         icon={<Gauge className="h-6 w-6" />}
         onClick={onCycleSpeedLimit}
       />

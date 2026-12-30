@@ -1,12 +1,17 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   Check,
+  Gauge,
+  Infinity as InfinityIcon,
   Laptop,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Tablet,
   Trash2,
@@ -16,17 +21,30 @@ import {
 } from 'lucide-react';
 import {
   ConnectedDevice,
+  GlobalSpeedLimit,
   MacFilterMode,
   RouterState,
   SpeedLimitOption,
 } from '../types';
 import { formatDurationMinutes, formatMbOrGb } from '../utils/formatters';
+import { SpeedLimitModal } from '../components/SpeedLimitModal';
+import { formatSpeedPair, isUnlimitedSpeed } from '../utils/speedLimit';
 
 interface DevicesViewProps {
   state: RouterState;
   onToggleBlock: (deviceId: string) => void;
   onRenameDevice: (deviceId: string, nickname: string) => void;
-  onSetSpeedLimit: (deviceId: string, limit: SpeedLimitOption) => void;
+  onSetSpeedLimit: (
+    deviceId: string,
+    downLimit: SpeedLimitOption,
+    upLimit?: SpeedLimitOption
+  ) => void;
+  onSetGlobalSpeedLimit: (
+    downLimit: GlobalSpeedLimit,
+    upLimit: GlobalSpeedLimit,
+    applyToAll?: boolean
+  ) => void;
+  onCheckQosSupport: () => Promise<void>;
   onSetMacFilterMode: (mode: MacFilterMode) => void;
   onAddToBlacklist: (nickname: string, mac: string) => void;
   onRemoveFromBlacklist: (mac: string) => void;
@@ -50,6 +68,8 @@ export function DevicesView({
   onToggleBlock,
   onRenameDevice,
   onSetSpeedLimit,
+  onSetGlobalSpeedLimit,
+  onCheckQosSupport,
   onSetMacFilterMode,
   onAddToBlacklist,
   onRemoveFromBlacklist,
@@ -65,6 +85,23 @@ export function DevicesView({
   const [newNick, setNewNick] = useState('');
   const [newMac, setNewMac] = useState('');
   const [macError, setMacError] = useState('');
+  const [speedModal, setSpeedModal] = useState<{
+    mode: 'global' | 'device';
+    device?: ConnectedDevice;
+  } | null>(null);
+  const [checkingQos, setCheckingQos] = useState(false);
+
+  const qosSupport = state.qosSupport ?? 'unknown';
+  const limitedDevicesCount = state.devices.filter(
+    (d) => !isUnlimitedSpeed(d.speedLimitMbps) || !isUnlimitedSpeed(d.uploadLimitMbps)
+  ).length;
+  const globalSpeedLabel = formatSpeedPair(
+    state.globalSpeedLimit,
+    state.globalUploadLimit,
+    state.language
+  );
+  const isGlobalUnlimited =
+    isUnlimitedSpeed(state.globalSpeedLimit) && isUnlimitedSpeed(state.globalUploadLimit);
 
   const blacklistSet = new Set(state.macBlacklist.map((e) => e.mac.toUpperCase()));
   const whitelistSet = new Set(state.macWhitelist.map((e) => e.mac.toUpperCase()));
@@ -159,13 +196,99 @@ export function DevicesView({
         </div>
       </div>
 
-      {state.globalSpeedLimit !== 'full' && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-          {isBn
-            ? `গ্লোবাল ইন্টারনেট স্পিড লিমিট বর্তমানে ${state.globalSpeedLimit} Mbps সেট করা আছে।`
-            : `Global internet speed limit is currently capped at ${state.globalSpeedLimit} Mbps.`}
+      {/* Global Internet Speed Control Panel */}
+      <section className="rounded-xl border border-teal-200/80 bg-white p-4 dark:border-teal-900/60 dark:bg-[#111827]">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-100 text-teal-700 dark:bg-teal-950/70 dark:text-teal-300">
+              <Gauge className="h-5 w-5" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {isBn ? 'ইন্টারনেট স্পিড নিয়ন্ত্রণ' : 'Internet Speed Control'}
+                </h3>
+                <span
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                    qosSupport === 'supported'
+                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : qosSupport === 'unsupported'
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {qosSupport === 'supported'
+                    ? isBn
+                      ? 'রাউটার QoS সক্রিয়'
+                      : 'Router QoS Supported'
+                    : qosSupport === 'unsupported'
+                      ? isBn
+                        ? 'ফার্মওয়্যারে QoS নেই (লোকাল)'
+                        : 'No Firmware QoS (Local)'
+                      : isBn
+                        ? 'সাপোর্ট যাচাই হয়নি'
+                        : 'Not Checked'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {isBn
+                  ? `গ্লোবাল: ${globalSpeedLabel} · সীমাবদ্ধ ডিভাইস: ${limitedDevicesCount}টি`
+                  : `Global: ${globalSpeedLabel} · Limited devices: ${limitedDevicesCount}`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingQos}
+              onClick={async () => {
+                setCheckingQos(true);
+                try {
+                  await onCheckQosSupport();
+                } finally {
+                  setCheckingQos(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingQos ? 'animate-spin' : ''}`} />
+              {isBn ? 'সাপোর্ট যাচাই' : 'Check Support'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetGlobalSpeedLimit('full', 'full', false)}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                isGlobalUnlimited
+                  ? 'bg-emerald-600 text-white'
+                  : 'border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+              }`}
+            >
+              <InfinityIcon className="h-3.5 w-3.5" />
+              {isBn ? 'আনলিমিটেড' : 'Unlimited'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSpeedModal({ mode: 'global' })}
+              className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-700"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {isBn ? 'নির্দিষ্ট স্পিড সেট' : 'Set Custom Speed'}
+            </button>
+          </div>
         </div>
-      )}
+
+        {qosSupport === 'unsupported' && (
+          <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              {isBn
+                ? 'এই Olax রাউটারের ফার্মওয়্যার প্রতি-ইউজার Kbps/Mbps স্পিড লিমিট (QoS) কমান্ড দেয় না। তাই সেট করা স্পিড শুধু অ্যাপে সেভ থাকবে; কাউকে পুরোপুরি বন্ধ করতে ব্ল্যাকলিস্ট ব্যবহার করুন।'
+                : 'This Olax firmware does not expose native per-user QoS throttling commands. Limits are saved locally; use Blacklist for hard blocking.'}
+            </span>
+          </div>
+        )}
+      </section>
 
       {/* Manual MAC Entry Form (targeted to either Blacklist or Whitelist) */}
       {addListTarget !== 'none' && (
@@ -626,19 +749,19 @@ export function DevicesView({
                     <span className="font-mono text-slate-500 dark:text-slate-400">
                       {d.band === '5.8ghz' ? '5.8G' : '2.4G'}
                     </span>
-                    <select
-                      value={d.speedLimitMbps}
+                    <button
+                      type="button"
                       disabled={d.blocked}
-                      onChange={(e) =>
-                        onSetSpeedLimit(d.id, e.target.value as SpeedLimitOption)
-                      }
-                      className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      onClick={() => setSpeedModal({ mode: 'device', device: d })}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                        isUnlimitedSpeed(d.speedLimitMbps) && isUnlimitedSpeed(d.uploadLimitMbps)
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : 'border-teal-300 bg-teal-600 text-white'
+                      }`}
                     >
-                      <option value="unlimited">{isBn ? 'আনলিমিটেড' : 'Unlimited'}</option>
-                      <option value="10">10 Mbps</option>
-                      <option value="5">5 Mbps</option>
-                      <option value="2">2 Mbps</option>
-                    </select>
+                      <Gauge className="h-3 w-3" />
+                      {formatSpeedPair(d.speedLimitMbps, d.uploadLimitMbps, state.language)}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -779,19 +902,33 @@ export function DevicesView({
                     </td>
 
                     <td className="px-4 py-3.5">
-                      <select
-                        value={d.speedLimitMbps}
+                      <button
+                        type="button"
                         disabled={d.blocked}
-                        onChange={(e) =>
-                          onSetSpeedLimit(d.id, e.target.value as SpeedLimitOption)
-                        }
-                        className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        onClick={() => setSpeedModal({ mode: 'device', device: d })}
+                        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                          isUnlimitedSpeed(d.speedLimitMbps) && isUnlimitedSpeed(d.uploadLimitMbps)
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                            : 'border-teal-300 bg-teal-600 text-white hover:bg-teal-700'
+                        }`}
                       >
-                        <option value="unlimited">{isBn ? 'আনলিমিটেড' : 'Unlimited'}</option>
-                        <option value="10">10 Mbps</option>
-                        <option value="5">5 Mbps</option>
-                        <option value="2">2 Mbps</option>
-                      </select>
+                        <Gauge className="h-3.5 w-3.5" />
+                        <span>
+                          {formatSpeedPair(d.speedLimitMbps, d.uploadLimitMbps, state.language)}
+                        </span>
+                      </button>
+                      {d.speedLimitApplied === 'router' && (
+                        <p className="mt-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                          {isBn ? 'রাউটারে সক্রিয়' : 'On router'}
+                        </p>
+                      )}
+                      {d.speedLimitApplied === 'local' &&
+                        (!isUnlimitedSpeed(d.speedLimitMbps) ||
+                          !isUnlimitedSpeed(d.uploadLimitMbps)) && (
+                          <p className="mt-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                            {isBn ? 'লোকাল সেভ' : 'Local only'}
+                          </p>
+                        )}
                     </td>
 
                     <td className="px-4 py-3.5 text-right">
@@ -845,6 +982,43 @@ export function DevicesView({
           </table>
         </div>
       </div>
+
+      <SpeedLimitModal
+        open={speedModal !== null}
+        mode={speedModal?.mode ?? 'global'}
+        targetName={
+          speedModal?.mode === 'device' && speedModal.device
+            ? speedModal.device.nickname || speedModal.device.hostname
+            : isBn
+              ? 'গ্লোবাল ইন্টারনেট স্পিড লিমিট'
+              : 'Global Internet Speed Limit'
+        }
+        targetSubtitle={
+          speedModal?.mode === 'device' && speedModal.device
+            ? `${speedModal.device.ip} · ${speedModal.device.mac}`
+            : undefined
+        }
+        initialDown={
+          speedModal?.mode === 'device' && speedModal.device
+            ? speedModal.device.speedLimitMbps
+            : state.globalSpeedLimit
+        }
+        initialUp={
+          speedModal?.mode === 'device' && speedModal.device
+            ? speedModal.device.uploadLimitMbps ?? 'unlimited'
+            : state.globalUploadLimit ?? 'full'
+        }
+        language={state.language}
+        qosSupport={qosSupport}
+        onClose={() => setSpeedModal(null)}
+        onSave={(downValue, upValue, applyToAll) => {
+          if (speedModal?.mode === 'device' && speedModal.device) {
+            onSetSpeedLimit(speedModal.device.id, downValue, upValue);
+          } else {
+            onSetGlobalSpeedLimit(downValue, upValue, applyToAll);
+          }
+        }}
+      />
     </div>
   );
 }

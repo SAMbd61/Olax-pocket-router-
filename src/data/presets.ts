@@ -158,6 +158,8 @@ export const INITIAL_ROUTER_STATE: RouterState = {
   networkType: 'No Signal',
   networkMode: 'auto',
   globalSpeedLimit: 'full',
+  globalUploadLimit: 'full',
+  qosSupport: 'unknown',
   smartTowerEnabled: true,
   statusBarShortcuts: false,
   showWifiPassword: false,

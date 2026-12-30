@@ -21,8 +21,9 @@ export interface MacFilterEntry {
   mac: string;
   label: string;
 }
-export type SpeedLimitOption = 'unlimited' | '10' | '5' | '2';
-export type GlobalSpeedLimit = 'full' | '20' | '10' | '5';
+export type SpeedLimitOption = 'unlimited' | string;
+export type GlobalSpeedLimit = 'full' | string;
+export type QosSupportStatus = 'unknown' | 'supported' | 'unsupported';
 export type SleepTimerOption = 'never' | '10' | '15' | '30' | '60';
 export type WifiPowerMode = 'high' | 'medium' | 'eco';
 
@@ -63,6 +64,8 @@ export interface ConnectedDevice {
   usedMb: number;
   blocked: boolean;
   speedLimitMbps: SpeedLimitOption;
+  uploadLimitMbps?: SpeedLimitOption;
+  speedLimitApplied?: 'router' | 'local';
 }
 
 export interface SmsMessage {
@@ -108,6 +111,8 @@ export interface RouterState {
   networkType: '4G+' | '4G LTE' | '3G' | 'No Signal';
   networkMode: NetworkMode;
   globalSpeedLimit: GlobalSpeedLimit;
+  globalUploadLimit?: GlobalSpeedLimit;
+  qosSupport?: QosSupportStatus;
   smartTowerEnabled: boolean;
   statusBarShortcuts: boolean;
   showWifiPassword: boolean;
