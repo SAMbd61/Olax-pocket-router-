@@ -20,8 +20,35 @@ app.use(express.json({ limit: '150kb' }));
 const routerCookies = new Map<string, string>();
 const routerProtocol = new Map<string, 'reqproc' | 'goform'>();
 const routerLastAuth = new Map<string, { username: string; password: string }>();
-const routerAuthMethod = new Map<string, string>();
-const routerLastReauthAt = new Map<string, number>();
+const AUTH_METHOD_CACHE_FILE = path.join(os.tmpdir(), 'olax-router-auth-method.json');
+
+function loadSavedAuthMethods(): Map<string, string> {
+  const map = new Map<string, string>();
+  try {
+    if (fs.existsSync(AUTH_METHOD_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AUTH_METHOD_CACHE_FILE, 'utf8')) as Record<string, unknown>;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v.trim()) map.set(k, v.trim());
+      }
+    }
+  } catch {
+    // Ignore cache read errors
+  }
+  return map;
+}
+
+function persistAuthMethods(map: Map<string, string>): void {
+  try {
+    const obj: Record<string, string> = {};
+    for (const [k, v] of map.entries()) obj[k] = v;
+    fs.writeFileSync(AUTH_METHOD_CACHE_FILE, JSON.stringify(obj), 'utf8');
+  } catch {
+    // Ignore cache write errors
+  }
+}
+
+const routerAuthMethod = loadSavedAuthMethods();
+const routerLastWifiWriteAt = new Map<string, number>();
 const routerWriteInFlight = new Set<string>();
 
 function saveSetCookiesFromNode(ip: string, rawList: string[] | string | undefined): void {
@@ -364,6 +391,7 @@ async function tryLoginRouter(
 ): Promise<{
   ok: boolean;
   locked?: boolean;
+  lockSeconds?: number;
   result?: string;
   method?: string;
   model: string;
@@ -372,12 +400,17 @@ async function tryLoginRouter(
 }> {
   const meta = (await fetchRouterGet(
     cleanIp,
-    'LD,RD,AD,wa_inner_version,cr_version,hardware_version,model_name,device_name,product_type,loginfo',
+    'LD,RD,AD,wa_inner_version,cr_version,hardware_version,model_name,device_name,product_type,loginfo,login_lock_time',
     2500
   ).catch(() => ({}))) as Record<string, string>;
 
   const model = detectOlaxModel(meta);
   const firmware = String(meta.wa_inner_version ?? meta.cr_version ?? '');
+  const lockSec = Number(meta.login_lock_time ?? 0);
+  if (Number.isFinite(lockSec) && lockSec > 0) {
+    console.warn(`[router/login] ${cleanIp} locked for ${lockSec}s (${model})`);
+    return { ok: false, locked: true, lockSeconds: lockSec, model, firmware, lastResult: { result: '3', login_lock_time: lockSec } };
+  }
 
   if (String(meta.loginfo ?? '').toLowerCase() === 'ok' && !cleanPass) {
     routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
@@ -410,40 +443,39 @@ async function tryLoginRouter(
     method: 'plain',
     payload: { password: cleanPass },
   });
-  allAttempts.push({
-    method: 'base64_with_user',
-    payload: {
-      password: Buffer.from(cleanPass, 'utf8').toString('base64'),
-      username: cleanUser,
-    },
-  });
 
   const savedMethod = routerAuthMethod.get(cleanIp);
   let attempts: Array<{ method: string; payload: Record<string, string> }>;
-  if (preferredMethodOnly && savedMethod) {
+  if (savedMethod) {
+    // Only send the single proven method so we never waste login attempts or trigger lockout
     const match = allAttempts.find((a) => a.method === savedMethod);
     attempts = match ? [match] : [allAttempts[0]];
-  } else if (savedMethod) {
-    // Try previously working method first, at most 2 attempts total to avoid lockout
-    const primary = allAttempts.find((a) => a.method === savedMethod);
-    const others = allAttempts.filter((a) => a.method !== savedMethod);
-    attempts = (primary ? [primary, ...others] : allAttempts).slice(0, 2);
+  } else if (preferredMethodOnly) {
+    attempts = [allAttempts[0]];
   } else {
-    // First-time login: cap at 3 gentle attempts so Olax never triggers brute-force lockout
+    // First-time discovery: cap at 3 gentle attempts spaced out
     attempts = allAttempts.slice(0, 3);
   }
 
   let lastResult: Record<string, unknown> = {};
-  for (const attempt of attempts) {
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    if (i > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
     const result = await postRouterSet(cleanIp, 'LOGIN', attempt.payload, 3500);
     lastResult = result;
     const code = String(result.result ?? '');
+    console.info(
+      `[router/login] ${cleanIp} method=${attempt.method} result=${code || 'empty'} model=${model} hasLD=${Boolean(meta.LD)} hasAD=${Boolean(token)}`
+    );
     if (code === '0' || code === 'success' || code === '4') {
       routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
       routerAuthMethod.set(cleanIp, attempt.method);
+      persistAuthMethods(routerAuthMethod);
       return { ok: true, result: code, method: attempt.method, model, firmware, lastResult };
     }
-    // Stop immediately on lockout so we do not extend the router's lockout timer
+    // Stop immediately on lockout or explicit rejection when using saved method
     if (code === '3' || code.toLowerCase() === 'locked') {
       return { ok: false, locked: true, model, firmware, lastResult };
     }
@@ -595,6 +627,8 @@ async function postRouterSet(
           { proto: 'goform', path: '/goform/goform_set_cmd_process' },
         ];
 
+  const isWifiWrite =
+    goformId.includes('WIFI') || goformId.includes('SSID') || goformId === 'APPLY_WIFI';
   let lastErr: unknown;
   for (const cand of candidates) {
     try {
@@ -604,8 +638,18 @@ async function postRouterSet(
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('TIMEOUT') || msg.includes('ECONNREFUSED') || msg.includes('EHOSTUNREACH') || msg.includes('ENETUNREACH')) {
-        break;
+      // Never re-send Wi-Fi/reboot commands to a second endpoint on network drop/reset
+      if (
+        isWifiWrite ||
+        msg.includes('TIMEOUT') ||
+        msg.includes('ECONNREFUSED') ||
+        msg.includes('ECONNRESET') ||
+        msg.includes('socket hang up') ||
+        msg.includes('EHOSTUNREACH') ||
+        msg.includes('ENETUNREACH')
+      ) {
+        if (isWifiWrite && !msg.includes('HTTP 404')) break;
+        if (!isWifiWrite) break;
       }
     }
   }
@@ -733,7 +777,7 @@ app.post('/api/router/session', (req, res) => {
   const cleanIp = ip.trim();
   res.json({
     ok: true,
-    hasSession: routerCookies.has(cleanIp) || routerLastAuth.has(cleanIp),
+    hasSession: routerCookies.has(cleanIp),
   });
 });
 
@@ -763,12 +807,16 @@ app.post('/api/router/login', async (req, res) => {
     }
 
     if (auth.locked) {
+      const waitNote =
+        typeof auth.lockSeconds === 'number' && auth.lockSeconds > 0
+          ? `প্রায় ${Math.ceil(auth.lockSeconds / 60)} মিনিট (${auth.lockSeconds} সেকেন্ড)`
+          : '৩–৫ মিনিট';
       res.status(429).json({
         ok: false,
         error: 'AUTH_LOCKED',
         result: auth.lastResult,
         model: auth.model,
-        message: 'বারবার চেষ্টার কারণে রাউটার সাময়িকভাবে লগইন লক করেছে। ৩–৫ মিনিট অপেক্ষা করে অথবা একবার রিস্টার্ট করে আবার চেষ্টা করুন।',
+        message: `বারবার চেষ্টার কারণে রাউটার সাময়িকভাবে লগইন লক করেছে। ${waitNote} অপেক্ষা করে অথবা একবার রিস্টার্ট করে আবার চেষ্টা করুন।`,
       });
       return;
     }
@@ -893,6 +941,21 @@ app.post('/api/router/set', async (req, res) => {
   const isRejectedCode = (code: string) =>
     code === '1' || code === 'failure' || code === '2' || code === 'error';
 
+  const isWifiWrite =
+    goformId.includes('WIFI') || goformId.includes('SSID') || goformId === 'APPLY_WIFI';
+  if (isWifiWrite) {
+    const lastWifiAt = routerLastWifiWriteAt.get(cleanIp) ?? 0;
+    if (Date.now() - lastWifiAt < 4000) {
+      res.status(200).json({
+        ok: false,
+        error: 'BUSY',
+        detail: 'COOLDOWN_4S',
+      });
+      return;
+    }
+    routerLastWifiWriteAt.set(cleanIp, Date.now());
+  }
+
   routerWriteInFlight.add(cleanIp);
   try {
     if (goformId === 'LOGOUT') {
@@ -901,54 +964,26 @@ app.post('/api/router/set', async (req, res) => {
       }));
       routerCookies.delete(cleanIp);
       routerLastAuth.delete(cleanIp);
-      routerAuthMethod.delete(cleanIp);
-      routerLastReauthAt.delete(cleanIp);
       res.json({ ok: true, data });
       return;
     }
 
-    let data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
-    let code = String(data.result ?? '');
-
-    // Single gentle re-login ONLY if explicit auth rejection (result=1), session is dead, and cooldown passed
-    if (code === '1' && goformId !== 'LOGIN') {
-      const cachedAuth = routerLastAuth.get(cleanIp);
-      const lastReauth = routerLastReauthAt.get(cleanIp) ?? 0;
-      if (cachedAuth && Date.now() - lastReauth > 30000) {
-        routerLastReauthAt.set(cleanIp, Date.now());
-        const metaCheck = (await fetchRouterGet(cleanIp, 'loginfo', 1800).catch(() => ({}))) as Record<
-          string,
-          string
-        >;
-        const loggedIn = String(metaCheck.loginfo ?? '').toLowerCase() === 'ok';
-        if (!loggedIn || !routerCookies.has(cleanIp)) {
-          const reAuth = await tryLoginRouter(
-            cleanIp,
-            cachedAuth.username,
-            cachedAuth.password,
-            true // single attempt with saved winning method ONLY (never spray!)
-          ).catch(() => null);
-          if (reAuth?.ok) {
-            data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
-            code = String(data.result ?? '');
-          }
-        }
-      }
-    }
+    // Never silently re-LOGIN on /api/router/set — avoids tripping brute-force lockout
+    const data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
+    const code = String(data.result ?? '');
 
     if (
-      goformId.includes('WIFI') ||
-      goformId.includes('SSID') ||
-      goformId.includes('MAC') ||
-      goformId === 'APPLY_WIFI'
+      isWifiWrite ||
+      goformId.includes('MAC')
     ) {
+      const safeKeys = Object.keys(safeParams).filter((k) => !/pass|psk/i.test(k));
       console.info(
-        `[router/set] ${goformId} -> result=${code || 'empty'} (raw=${typeof data.raw === 'string' ? data.raw.slice(0, 60) : 'json'})`
+        `[router/set] ${goformId} keys=[${safeKeys.join(',')}] -> result=${code || 'empty'} (raw=${typeof data.raw === 'string' ? data.raw.slice(0, 60) : 'json'})`
       );
     }
 
     if (isRejectedCode(code)) {
-      const sessionMissing = !routerCookies.has(cleanIp) && !routerLastAuth.has(cleanIp);
+      const sessionMissing = !routerCookies.has(cleanIp) || code === '1';
       console.warn(
         `[router/set] ${goformId} rejected: result=${code} sessionMissing=${sessionMissing}`
       );
@@ -956,7 +991,7 @@ app.post('/api/router/set', async (req, res) => {
         ok: false,
         error: code === '1' ? 'AUTH_OR_REJECTED' : 'ROUTER_REJECTED',
         detail: `result=${code}`,
-        sessionMissing,
+        sessionMissing: !routerCookies.has(cleanIp),
         data,
       });
       return;

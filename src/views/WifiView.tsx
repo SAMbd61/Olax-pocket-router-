@@ -75,15 +75,32 @@ export function WifiView({
   };
 
   const handleSaveDraft = () => {
-    if (!draft.ssid.trim()) {
-      onNotify(isBn ? 'সঠিক Wi-Fi নাম লিখুন' : 'Enter a valid Wi-Fi name');
+    const cleanSsid = draft.ssid.trim();
+    if (!cleanSsid || cleanSsid.length > 32) {
+      onNotify(isBn ? 'সঠিক Wi-Fi নাম লিখুন (১–৩২ অক্ষর)' : 'Enter a valid Wi-Fi name (1–32 chars)');
       return;
     }
-    if (draft.password.length < 8) {
-      onNotify(isBn ? 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে' : 'Password must be at least 8 chars');
+    if (!/^[\x20-\x7E]+$/.test(cleanSsid) || /["'\\;]/.test(cleanSsid)) {
+      onNotify(
+        isBn
+          ? 'Wi-Fi নামে শুধু ইংরেজি অক্ষর ও সংখ্যা ব্যবহার করুন (ইমোজি বা " \' \\ ; বাদে)'
+          : 'Use standard ASCII chars only in Wi-Fi name (no emojis or quotes)'
+      );
       return;
     }
-    onSaveBand(selectedBand, { ...draft, ssid: draft.ssid.trim() });
+    if (draft.password.length < 8 || draft.password.length > 63) {
+      onNotify(isBn ? 'পাসওয়ার্ড ৮–৬৩ অক্ষরের হতে হবে' : 'Password must be 8–63 chars');
+      return;
+    }
+    if (!/^[\x20-\x7E]+$/.test(draft.password) || /["'\\;]/.test(draft.password)) {
+      onNotify(
+        isBn
+          ? 'পাসওয়ার্ডে শুধু ইংরেজি অক্ষর, সংখ্যা বা সাধারণ চিহ্ন ব্যবহার করুন'
+          : 'Use standard ASCII chars only in Wi-Fi password'
+      );
+      return;
+    }
+    onSaveBand(selectedBand, { ...draft, ssid: cleanSsid });
     setEditingPanel('none');
   };
 

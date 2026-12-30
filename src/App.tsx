@@ -561,7 +561,7 @@ export default function App() {
               ? 'auto'
               : prev.networkMode;
 
-      const withinWifiGrace = Date.now() - lastWifiSaveAtRef.current < 20000;
+      const withinWifiGrace = Date.now() - lastWifiSaveAtRef.current < 25000;
       const livePass24 = decodeRouterPassword(d.WPAPSK1 || d.passphrase || d.passPhrase, d.WPAPSK1_encode);
       const livePass58 = decodeRouterPassword(d.m_WPAPSK1, d.m_WPAPSK1_encode);
       const mappedAuth58 = mapRouterAuthMode(d.m_AuthMode);
@@ -772,69 +772,89 @@ export default function App() {
   };
 
   const handleSaveWifiBand = (band: WifiBandKey, next: WifiBandConfig) => {
-    if (next.password.length < 8) {
+    const cleanSsid = next.ssid.trim();
+    if (!cleanSsid || cleanSsid.length > 32) {
       notify(
         isBn
-          ? 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে। আসল Wi-Fi পাসওয়ার্ড লিখে তারপর সেভ করুন।'
-          : 'Password must be at least 8 characters before saving to the live router.'
+          ? 'Wi-Fi নাম ১ থেকে ৩২ অক্ষরের মধ্যে হতে হবে।'
+          : 'Wi-Fi name must be between 1 and 32 characters.'
+      );
+      return;
+    }
+    if (!/^[\x20-\x7E]+$/.test(cleanSsid) || /["'\\;]/.test(cleanSsid)) {
+      notify(
+        isBn
+          ? 'Wi-Fi নামে শুধু ইংরেজি অক্ষর, সংখ্যা বা সাধারণ চিহ্ন ব্যবহার করুন (ইমোজি বা " \' \\ ; বাদে)।'
+          : 'Use standard ASCII characters only in Wi-Fi name (no emojis or quotes).'
+      );
+      return;
+    }
+    if (next.password.length < 8 || next.password.length > 63) {
+      notify(
+        isBn
+          ? 'পাসওয়ার্ড ৮ থেকে ৬৩ অক্ষরের মধ্যে হতে হবে।'
+          : 'Password must be between 8 and 63 characters.'
+      );
+      return;
+    }
+    if (!/^[\x20-\x7E]+$/.test(next.password) || /["'\\;]/.test(next.password)) {
+      notify(
+        isBn
+          ? 'Wi-Fi পাসওয়ার্ডে শুধু ইংরেজি অক্ষর, সংখ্যা বা সাধারণ চিহ্ন দিন (ইমোজি বা " \' \\ ; বাদে)।'
+          : 'Use standard ASCII characters only in Wi-Fi password.'
+      );
+      return;
+    }
+    if (isCommandInFlightRef.current) {
+      notify(
+        isBn
+          ? 'আগের কাজ শেষ হচ্ছে — কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
+          : 'Previous command still finishing — please wait a few seconds.'
       );
       return;
     }
 
     const prevBandState = state.wifi[band];
-    // Exact Olax M100 / multi-model ZTE Demo-Webs field mapping
     const encodedPass = encodeWifiPasswordBase64(next.password);
-    const authMode =
-      next.security === 'WPA3/WPA2-Mixed'
-        ? 'WPA2WPA3'
-        : next.security === 'WPA/WPA2-PSK'
-          ? 'WPAPSKWPA2PSK'
-          : 'WPA2PSK';
-    const defaultCipher = authMode === 'WPAPSKWPA2PSK' ? 'TKIPAES' : 'CCMP';
+    const effectiveAuth =
+      next.security === 'WPA/WPA2-PSK' ? 'WPAPSKWPA2PSK' : 'WPA2PSK';
+    // ZTE / Olax M100 expects AES (or TKIPAES), never CCMP
+    const cipherVal = effectiveAuth === 'WPAPSKWPA2PSK' ? 'TKIPAES' : 'AES';
+    // ZTE / Olax M100: broadcastSsidEnabled=1 means VISIBLE, 0 means HIDDEN
+    const broadcastVal = next.hidden ? '0' : '1';
+    const safeNext: WifiBandConfig = { ...next, ssid: cleanSsid };
 
-    const buildBandPayload = (
-      mode: string,
-      cipherVal: string,
-      encodePass: boolean,
-      extra?: Record<string, string>
-    ): Record<string, string | number | boolean> => {
-      const passVal = encodePass ? encodedPass : next.password;
-      if (band === '5.8ghz') {
-        return {
-          m_SSID: next.ssid,
-          m_HideSSID: next.hidden ? '1' : '0',
-          m_MAX_Access_num: String(next.maxUsers),
-          m_AuthMode: mode,
-          cipher: cipherVal,
-          security_shared_mode: cipherVal,
-          m_NoForwarding: '0',
-          m_show_qrcode_flag: '1',
-          m_passphrase: passVal,
-          m_WPAPSK1_encode: encodedPass,
-          ...(extra ?? {}),
-        };
-      }
-      return {
-        ssid: next.ssid,
-        broadcastSsidEnabled: next.hidden ? '1' : '0',
-        MAX_Access_num: String(next.maxUsers),
-        AuthMode: mode,
-        security_mode: mode,
-        cipher: cipherVal,
-        security_shared_mode: cipherVal,
-        NoForwarding: '0',
-        show_qrcode_flag: '1',
-        passphrase: passVal,
-        WPAPSK1_encode: encodedPass,
-        ...(extra ?? {}),
-      };
-    };
-
-    const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    const primaryGoform =
+      band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
+    const payload: Record<string, string | number | boolean> =
+      band === '5.8ghz'
+        ? {
+            m_SSID: cleanSsid,
+            m_HideSSID: next.hidden ? '1' : '0',
+            m_MAX_Access_num: String(next.maxUsers),
+            m_AuthMode: effectiveAuth,
+            m_security_shared_mode: cipherVal,
+            m_passphrase: next.password,
+            m_WPAPSK1_encode: encodedPass,
+          }
+        : {
+            ssid: cleanSsid,
+            broadcastSsidEnabled: broadcastVal,
+            MAX_Access_num: String(next.maxUsers),
+            security_mode: effectiveAuth,
+            security_shared_mode: cipherVal,
+            passphrase: next.password,
+            WPAPSK1_encode: encodedPass,
+          };
 
     void (async () => {
-      if (isCommandInFlightRef.current) return;
       isCommandInFlightRef.current = true;
+      lastWifiSaveAtRef.current = Date.now();
+      setState((prev) => ({
+        ...prev,
+        wifi: { ...prev.wifi, [band]: safeNext },
+      }));
+
       let res: {
         ok: boolean;
         error?: string;
@@ -842,108 +862,56 @@ export default function App() {
         sessionMissing?: boolean;
         data?: Record<string, unknown>;
       } = { ok: false };
+
       try {
-        // Lock polling grace period immediately so stale reads cannot overwrite the new draft
-        lastWifiSaveAtRef.current = Date.now();
-        setState((prev) => ({
-          ...prev,
-          wifi: { ...prev.wifi, [band]: next },
-        }));
-
-        const primaryGoform =
-          band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
-        const altCipher = defaultCipher === 'CCMP' ? 'TKIPAES' : 'CCMP';
-        const effectiveAuth = authMode === 'WPA2WPA3' ? 'WPA2PSK' : authMode;
-
-        // Keep requests gentle (max 2 attempts) so single-threaded Demo-Webs never crashes/reboots
-        const attempts: Array<{ cmd: string; payload: Record<string, string | number | boolean> }> = [
-          { cmd: primaryGoform, payload: buildBandPayload(effectiveAuth, defaultCipher, true) },
-          { cmd: primaryGoform, payload: buildBandPayload(effectiveAuth, altCipher, true) },
-        ];
-
-        for (const attempt of attempts) {
-          res = await forwardIfLive(attempt.cmd, attempt.payload, true);
-          if (res.ok) break;
-          // Stop immediately unless router explicitly returned ROUTER_REJECTED
-          if (res.sessionMissing || res.error !== 'ROUTER_REJECTED') {
-            break;
-          }
-          await pause(500);
-        }
-
-        if (res.ok) {
-          // Wait gently, then send one SET_WIFI_INFO update without spamming reload goforms
-          await pause(600);
-          if (band === '2.4ghz') {
-            await forwardIfLive(
-              'SET_WIFI_INFO',
-              {
-                wifiEnabled: next.enabled ? '1' : '0',
-                MAX_Access_num: String(next.maxUsers),
-                selectedChannel: next.channel === 'auto' ? '0' : next.channel,
-              },
-              true
-            );
-          } else {
-            await forwardIfLive(
-              'SET_WIFI_INFO',
-              {
-                wifiEnabled: '1',
-                m_ssid_enable: next.enabled ? '1' : '0',
-                m_MAX_Access_num: String(next.maxUsers),
-              },
-              true
-            );
-          }
-
-          // Verify real state directly from the router
-          await pause(600);
-          const readCmd =
-            band === '5.8ghz'
-              ? 'm_SSID,m_WPAPSK1,m_WPAPSK1_encode,m_AuthMode'
-              : 'SSID1,WPAPSK1,WPAPSK1_encode,AuthMode';
-          const readback =
-            state.connection.mode === 'live'
-              ? await routerGetCommand(state.connection.gatewayIp, readCmd)
-              : { ok: false, data: undefined };
-
-          const rd = readback.data;
-          const liveSsid = rd ? (band === '5.8ghz' ? rd.m_SSID : rd.SSID1) : undefined;
-          const livePass = rd
-            ? band === '5.8ghz'
-              ? decodeRouterPassword(rd.m_WPAPSK1, rd.m_WPAPSK1_encode)
-              : decodeRouterPassword(rd.WPAPSK1, rd.WPAPSK1_encode)
-            : null;
-          const ssidMatched = liveSsid === undefined || liveSsid === next.ssid;
-          const passMatched = livePass === null || livePass === next.password;
-
-          if (readback.ok && (!ssidMatched || !passMatched)) {
-            lastWifiSaveAtRef.current = 0;
-            setState((prev) => ({
-              ...prev,
-              wifi: { ...prev.wifi, [band]: prevBandState },
-            }));
-            notify(
-              isBn
-                ? `রাউটার নতুন Wi-Fi নাম/পাসওয়ার্ড সংরক্ষণ করেনি (বর্তমান: ${liveSsid || '—'})। Termux লগ দেখুন।`
-                : `Router did not persist the new Wi-Fi settings (current: ${liveSsid || '—'}). Check Termux logs.`
-            );
-            return;
-          }
-
-          lastWifiSaveAtRef.current = Date.now();
-          notify(
-            isBn
-              ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi সেটিংস সেভ হয়েছে।`
-              : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi settings saved.`
-          );
-          return;
-        }
+        // Strictly 1 clean request — NO retry loops, NO follow-up SET_WIFI_INFO
+        res = await forwardIfLive(primaryGoform, payload, true);
       } finally {
         isCommandInFlightRef.current = false;
       }
 
-      // Revert optimistic UI state so the user always sees the true router configuration
+      if (res.error === 'BUSY') {
+        lastWifiSaveAtRef.current = 0;
+        setState((prev) => ({
+          ...prev,
+          wifi: { ...prev.wifi, [band]: prevBandState },
+        }));
+        notify(
+          isBn
+            ? 'রাউটার এখন ব্যস্ত — ৪–৫ সেকেন্ড অপেক্ষা করে আবার Save দিন।'
+            : 'Router busy — wait 4–5 seconds and try saving again.'
+        );
+        return;
+      }
+
+      if (res.ok) {
+        lastWifiSaveAtRef.current = Date.now();
+        notify(
+          isBn
+            ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi পরিবর্তন পাঠানো হয়েছে। রাউটারের Wi-Fi কয়েক সেকেন্ডে রিলোড হবে — বিচ্ছিন্ন হলে নতুন নাম (${cleanSsid}) দিয়ে পুনরায় যুক্ত হোন।`
+            : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi update sent. Reconnect to "${cleanSsid}" if Wi-Fi reloads.`
+        );
+        return;
+      }
+
+      // If router dropped connection right as Wi-Fi radio reloaded, treat as applying (do NOT logout/revert)
+      const detail = String(res.detail ?? '');
+      if (
+        res.error === 'UNREACHABLE' &&
+        (detail.includes('ECONNRESET') ||
+          detail.includes('socket hang up') ||
+          detail.includes('TIMEOUT'))
+      ) {
+        lastWifiSaveAtRef.current = Date.now();
+        notify(
+          isBn
+            ? `নতুন Wi-Fi সেটিংস (${cleanSsid}) কার্যকর হচ্ছে — Wi-Fi রিলোড হলে নতুন নামে যুক্ত হোন।`
+            : `Applying Wi-Fi settings (${cleanSsid}) — reconnect if Wi-Fi reloads.`
+        );
+        return;
+      }
+
+      // Explicit rejection: revert UI cleanly so user sees true router state
       lastWifiSaveAtRef.current = 0;
       setState((prev) => ({
         ...prev,
@@ -959,7 +927,7 @@ export default function App() {
         setIsAuthenticated(false);
         notify(
           isBn
-            ? 'রাউটার সেশন শেষ হয়ে গেছে — অনুগ্রহ করে অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
+            ? 'রাউটার সেশন শেষ হয়ে গেছে — অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
             : 'Router session expired — please sign in again with your admin password.'
         );
         return;
