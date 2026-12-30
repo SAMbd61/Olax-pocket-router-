@@ -10,12 +10,10 @@ import {
 } from 'lucide-react';
 import {
   ApnProfile,
-  GlobalSpeedLimit,
   MacFilterEntry,
   MacFilterMode,
   NavTab,
   RouterState,
-  SpeedLimitOption,
   SpeedTestRecord,
   WifiBandConfig,
   WifiBandKey,
@@ -36,11 +34,6 @@ import {
   computeLteBandHexMask,
   encodeWifiPasswordBase64,
 } from './utils/lteBands';
-import {
-  formatSpeedPair,
-  isUnlimitedSpeed,
-  speedToKbps,
-} from './utils/speedLimit';
 import { HomeHubView } from './views/HomeHubView';
 import { RouterLoginGate } from './components/RouterLoginGate';
 import { NetworkManagerView } from './views/NetworkManagerView';
@@ -55,7 +48,6 @@ import { DataView } from './views/DataView';
 import { MatrixBackground } from './components/MatrixBackground';
 
 const STORAGE_KEY = 'olax_m100_controller_state_v3';
-const SPEED_CYCLE: GlobalSpeedLimit[] = ['full', '50', '30', '20', '10', '5', '2', '1'];
 const MAC_CYCLE: MacFilterMode[] = ['off', 'blacklist', 'whitelist'];
 
 function loadInitialState(): RouterState {
@@ -141,11 +133,6 @@ function loadInitialState(): RouterState {
               .map((d) => ({ mac: d.mac.toUpperCase(), label: d.nickname || d.hostname }))
           : [],
       macWhitelist: Array.isArray(parsed.macWhitelist) ? parsed.macWhitelist : [],
-      globalUploadLimit: parsed.globalUploadLimit ?? 'full',
-      qosSupport:
-        parsed.qosSupport === 'supported' || parsed.qosSupport === 'unsupported'
-          ? parsed.qosSupport
-          : 'unknown',
       apns:
         Array.isArray(parsed.apns) && parsed.apns.length > 0
           ? parsed.apns
@@ -270,9 +257,6 @@ function mapRouterStations(
         currentUpMbps: prev?.currentUpMbps ?? 0,
         usedMb: prev?.usedMb ?? 0,
         blocked: prev?.blocked ?? false,
-        speedLimitMbps: prev?.speedLimitMbps ?? 'unlimited',
-        uploadLimitMbps: prev?.uploadLimitMbps ?? 'unlimited',
-        speedLimitApplied: prev?.speedLimitApplied,
       };
     });
 }
@@ -1083,205 +1067,6 @@ export default function App() {
     );
   };
 
-  const pushQosToRouter = async (
-    nextDevices: RouterState['devices'],
-    nextGlobalDown: GlobalSpeedLimit,
-    nextGlobalUp: GlobalSpeedLimit,
-    updatedLabel: string
-  ) => {
-    if (state.connection.mode !== 'live' || !isLocalOrLanHost()) {
-      notify(
-        isBn
-          ? `${updatedLabel} — লোকাল সেভ হয়েছে`
-          : `${updatedLabel} — saved locally`
-      );
-      return;
-    }
-
-    if (isCommandInFlightRef.current) {
-      notify(
-        isBn
-          ? `${updatedLabel} — আগের কমান্ড শেষ হলে আবার চেষ্টা করুন`
-          : `${updatedLabel} — busy, please retry in a moment`
-      );
-      return;
-    }
-
-    const globalDownKbps = speedToKbps(nextGlobalDown);
-    const globalUpKbps = speedToKbps(nextGlobalUp);
-    const ruleEntries = nextDevices
-      .filter(
-        (d) =>
-          !isUnlimitedSpeed(d.speedLimitMbps) || !isUnlimitedSpeed(d.uploadLimitMbps)
-      )
-      .map((d) => `${d.mac.toUpperCase()},${speedToKbps(d.speedLimitMbps)},${speedToKbps(d.uploadLimitMbps)}`);
-    const hasAnyCap = globalDownKbps > 0 || globalUpKbps > 0 || ruleEntries.length > 0;
-
-    isCommandInFlightRef.current = true;
-    let res: {
-      ok: boolean;
-      error?: string;
-      sessionMissing?: boolean;
-    } = { ok: false };
-
-    try {
-      // Strictly 1 gentle SET_QOS call to avoid crashing embedded Demo-Webs
-      res = await forwardIfLive(
-        'SET_QOS',
-        {
-          qos_enable: hasAnyCap ? '1' : '0',
-          download_limit_kbps: String(globalDownKbps),
-          upload_limit_kbps: String(globalUpKbps),
-          speed_limit_list: ruleEntries.join(';'),
-        },
-        true
-      );
-    } finally {
-      isCommandInFlightRef.current = false;
-    }
-
-    if (res.sessionMissing) {
-      try {
-        sessionStorage.removeItem('olax_session_auth');
-      } catch {
-        // Ignore storage errors
-      }
-      setIsAuthenticated(false);
-      notify(
-        isBn
-          ? 'রাউটার সেশন শেষ হয়ে গেছে — অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
-          : 'Router session expired — please sign in again.'
-      );
-      return;
-    }
-
-    if (res.ok) {
-      setState((p) => ({
-        ...p,
-        qosSupport: 'supported',
-        devices: p.devices.map((d) => ({
-          ...d,
-          speedLimitApplied:
-            !isUnlimitedSpeed(d.speedLimitMbps) || !isUnlimitedSpeed(d.uploadLimitMbps)
-              ? 'router'
-              : undefined,
-        })),
-      }));
-      notify(
-        isBn
-          ? `${updatedLabel} — রাউটারে প্রয়োগ হয়েছে`
-          : `${updatedLabel} — applied on router`
-      );
-      return;
-    }
-
-    setState((p) => ({
-      ...p,
-      qosSupport: res.error === 'ROUTER_REJECTED' ? 'unsupported' : p.qosSupport,
-      devices: p.devices.map((d) => ({
-        ...d,
-        speedLimitApplied:
-          !isUnlimitedSpeed(d.speedLimitMbps) || !isUnlimitedSpeed(d.uploadLimitMbps)
-            ? 'local'
-            : undefined,
-      })),
-    }));
-
-    if (res.error === 'ROUTER_REJECTED' || res.error === 'AUTH_OR_REJECTED') {
-      notify(
-        isBn
-          ? `${updatedLabel} (শুধু অ্যাপে সেভ) — এই রাউটারের ফার্মওয়্যার স্পিড লিমিট (QoS) কমান্ড সমর্থন করে না`
-          : `${updatedLabel} (saved locally) — router firmware rejected QoS command`
-      );
-      return;
-    }
-
-    notify(
-      isBn
-        ? `${updatedLabel} — শুধু অ্যাপে সেভ হয়েছে`
-        : `${updatedLabel} — saved locally`
-    );
-  };
-
-  const handleCheckQosSupport = async () => {
-    if (!isLocalOrLanHost()) {
-      notify(
-        isBn
-          ? 'রাউটার যাচাই করতে Termux-এ http://localhost:3000 থেকে খুলুন।'
-          : 'Open http://localhost:3000 from Termux to probe router QoS.'
-      );
-      return;
-    }
-    if (isCommandInFlightRef.current) return;
-
-    isCommandInFlightRef.current = true;
-    try {
-      const res = await routerGetCommand(
-        state.connection.gatewayIp,
-        'qos_enable,speed_limit_enable,qos_rule_list'
-      );
-      if (!res.ok || !res.data) {
-        notify(
-          isBn
-            ? 'রাউটার থেকে QoS তথ্য পাওয়া যায়নি — সংযোগ যাচাই করুন।'
-            : 'Could not read QoS info from router — check connection.'
-        );
-        return;
-      }
-      const d = res.data;
-      const supported =
-        (typeof d.qos_enable === 'string' && d.qos_enable.trim() !== '') ||
-        (typeof d.speed_limit_enable === 'string' && d.speed_limit_enable.trim() !== '') ||
-        (typeof d.qos_rule_list === 'string' && d.qos_rule_list.trim() !== '');
-
-      setState((p) => ({
-        ...p,
-        qosSupport: supported ? 'supported' : 'unsupported',
-      }));
-      notify(
-        supported
-          ? isBn
-            ? 'এই রাউটারে QoS স্পিড লিমিট সাপোর্ট পাওয়া গেছে!'
-            : 'Native QoS speed limiting is supported on this router!'
-          : isBn
-            ? 'এই রাউটারের ফার্মওয়্যারে নেটিভ স্পিড লিমিট (QoS) পাওয়া যায়নি — শুধু ব্ল্যাকলিস্ট হার্ড ব্লক করবে।'
-            : 'No native QoS speed limiting found on this firmware — use Blacklist for hard blocking.'
-      );
-    } finally {
-      isCommandInFlightRef.current = false;
-    }
-  };
-
-  const handleSetGlobalSpeedLimit = (
-    downLimit: GlobalSpeedLimit,
-    upLimit: GlobalSpeedLimit,
-    applyToAll = false
-  ) => {
-    const nextDevices = applyToAll
-      ? state.devices.map((d) => ({
-          ...d,
-          speedLimitMbps: downLimit === 'full' ? 'unlimited' : downLimit,
-          uploadLimitMbps: upLimit === 'full' ? 'unlimited' : upLimit,
-        }))
-      : state.devices;
-    setState((prev) => ({
-      ...prev,
-      globalSpeedLimit: downLimit,
-      globalUploadLimit: upLimit,
-      devices: nextDevices,
-    }));
-    const label = isBn
-      ? `গ্লোবাল স্পিড: ${formatSpeedPair(downLimit, upLimit, state.language)}${applyToAll ? ' (সব ডিভাইসে)' : ''}`
-      : `Global speed: ${formatSpeedPair(downLimit, upLimit, state.language)}${applyToAll ? ' (all devices)' : ''}`;
-    void pushQosToRouter(nextDevices, downLimit, upLimit, label);
-  };
-
-  const handleCycleSpeedLimit = () => {
-    const idx = SPEED_CYCLE.indexOf(state.globalSpeedLimit);
-    const next = SPEED_CYCLE[(idx + 1) % SPEED_CYCLE.length];
-    handleSetGlobalSpeedLimit(next, state.globalUploadLimit ?? 'full', false);
-  };
-
   const pushMacFilter = (
     mode: MacFilterMode,
     blacklist: MacFilterEntry[],
@@ -1624,7 +1409,6 @@ export default function App() {
           <ControlsView
             state={state}
             onNavigate={setActiveTab}
-            onCycleSpeedLimit={handleCycleSpeedLimit}
             onCycleMacFilter={handleCycleMacFilter}
           />
         )}
@@ -1688,7 +1472,6 @@ export default function App() {
                 lockedBands: Array.isArray(data.lockedBands) ? data.lockedBands : p.lockedBands,
                 autoBandSelection: data.autoBandSelection ?? p.autoBandSelection,
                 simPhoneNumber: data.simPhoneNumber ?? p.simPhoneNumber,
-                globalSpeedLimit: data.globalSpeedLimit ?? p.globalSpeedLimit,
                 smartTowerEnabled: data.smartTowerEnabled ?? p.smartTowerEnabled,
                 statusBarShortcuts: data.statusBarShortcuts ?? p.statusBarShortcuts,
                 dataPlan: data.dataPlan ? { ...p.dataPlan, ...data.dataPlan } : p.dataPlan,
@@ -1848,30 +1631,6 @@ export default function App() {
               }));
               notify(isBn ? 'ডিভাইসের নাম পরিবর্তন হয়েছে' : 'Device renamed');
             }}
-            onSetSpeedLimit={(
-              deviceId,
-              downLimit: SpeedLimitOption,
-              upLimit: SpeedLimitOption = 'unlimited'
-            ) => {
-              const target = state.devices.find((d) => d.id === deviceId);
-              const nextDevices = state.devices.map((d) =>
-                d.id === deviceId
-                  ? { ...d, speedLimitMbps: downLimit, uploadLimitMbps: upLimit }
-                  : d
-              );
-              setState((p) => ({ ...p, devices: nextDevices }));
-              const label = isBn
-                ? `${target?.nickname || 'ডিভাইস'}: ${formatSpeedPair(downLimit, upLimit, state.language)}`
-                : `${target?.nickname || 'Device'}: ${formatSpeedPair(downLimit, upLimit, state.language)}`;
-              void pushQosToRouter(
-                nextDevices,
-                state.globalSpeedLimit,
-                state.globalUploadLimit ?? 'full',
-                label
-              );
-            }}
-            onSetGlobalSpeedLimit={handleSetGlobalSpeedLimit}
-            onCheckQosSupport={handleCheckQosSupport}
             onSetMacFilterMode={(mode) => {
               setState((p) => ({ ...p, macFilterMode: mode }));
               pushMacFilter(mode, state.macBlacklist, state.macWhitelist);

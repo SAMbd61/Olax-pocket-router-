@@ -237,14 +237,6 @@ const ALLOWED_GET_CMDS = new Set([
   'wifi_mac_white_list',
   'wifi_hostname_black_list',
   'wifi_hostname_white_list',
-  'qos_enable',
-  'qos_mode',
-  'qos_rule_list',
-  'speed_limit_enable',
-  'speed_limit_list',
-  'traffic_control_enable',
-  'bandwidth_control',
-  'bw_control_enable',
 ]);
 
 const ALLOWED_SET_GOFORMS = new Set([
@@ -291,13 +283,6 @@ const ALLOWED_SET_GOFORMS = new Set([
   'RESTORE_FACTORY_SETTINGS',
   'RESTORE_FACTORY',
   'CLEAR_DATA_STATISTICS',
-  'SET_QOS',
-  'SET_QOS_INFO',
-  'SET_SPEED_LIMIT',
-  'SET_BANDWIDTH_LIMIT',
-  'QOS_CONFIG',
-  'SET_TRAFFIC_CONTROL',
-  'SET_BW_CONTROL',
 ]);
 
 const FULL_SYNC_CMDS = [

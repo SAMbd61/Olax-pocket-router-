@@ -1,20 +1,16 @@
 import {
   BarChart3,
-  Gauge,
   PieChart,
   Radio,
   Shield,
-  UserCog,
   Users,
 } from 'lucide-react';
 import { MacFilterMode, NavTab, RouterState } from '../types';
 import { TealActionRow } from '../components/TealActionRow';
-import { formatSpeedLimit, isUnlimitedSpeed } from '../utils/speedLimit';
 
 interface ControlsViewProps {
   state: RouterState;
   onNavigate: (tab: NavTab) => void;
-  onCycleSpeedLimit: () => void;
   onCycleMacFilter: () => void;
 }
 
@@ -27,20 +23,11 @@ const MAC_LABELS: Record<MacFilterMode, { bn: string; en: string }> = {
 export function ControlsView({
   state,
   onNavigate,
-  onCycleSpeedLimit,
   onCycleMacFilter,
 }: ControlsViewProps) {
   const isBn = state.language === 'bn';
   const activeCount = state.devices.filter((d) => !d.blocked).length;
   const blockedCount = state.devices.filter((d) => d.blocked).length;
-  const globalSpeedLabel =
-    isUnlimitedSpeed(state.globalSpeedLimit) && isUnlimitedSpeed(state.globalUploadLimit)
-      ? isBn
-        ? 'আনলিমিটেড'
-        : 'Unlimited'
-      : isUnlimitedSpeed(state.globalUploadLimit)
-        ? `↓ ${formatSpeedLimit(state.globalSpeedLimit, state.language, true)}`
-        : `↓ ${formatSpeedLimit(state.globalSpeedLimit, state.language, true)} · ↑ ${formatSpeedLimit(state.globalUploadLimit, state.language, true)}`;
 
   return (
     <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
@@ -52,22 +39,6 @@ export function ControlsView({
             : `${activeCount} active · ${blockedCount} blocked`
         }
         icon={<Users className="h-6 w-6" />}
-        onClick={() => onNavigate('devices')}
-        showChevron
-      />
-
-      <TealActionRow
-        title={isBn ? 'ইন্টারনেট স্পিড লিমিট' : 'Internet Speed Limit'}
-        subtitle={isBn ? 'গতি পরিবর্তন করতে ট্যাপ করুন' : 'Tap to cycle global cap'}
-        valueLabel={globalSpeedLabel}
-        icon={<Gauge className="h-6 w-6" />}
-        onClick={onCycleSpeedLimit}
-      />
-
-      <TealActionRow
-        title={isBn ? 'প্রতি ইউজার স্পিড লিমিট' : 'Speed Limit Per User'}
-        subtitle={isBn ? 'প্রতিটি ডিভাইসের আলাদা স্পিড সেট করুন' : 'Set Mbps cap per device'}
-        icon={<UserCog className="h-6 w-6" />}
         onClick={() => onNavigate('devices')}
         showChevron
       />
