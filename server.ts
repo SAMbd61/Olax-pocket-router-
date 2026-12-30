@@ -229,6 +229,11 @@ const ALLOWED_GET_CMDS = new Set([
   'attached_devices',
   'wlan_station_list',
   'wifi_mac_list',
+  'ACL_mode',
+  'wifi_mac_black_list',
+  'wifi_mac_white_list',
+  'wifi_hostname_black_list',
+  'wifi_hostname_white_list',
 ]);
 
 const ALLOWED_SET_GOFORMS = new Set([
@@ -260,6 +265,9 @@ const ALLOWED_SET_GOFORMS = new Set([
   'APN_PROC_EX',
   'SET_DATA_ROAM',
   'WIFI_MAC_FILTER',
+  'SET_WIFI_MAC_FILTER',
+  'SET_MAC_FILTER',
+  'WIFI_BLACK_LIST',
   'SEND_SMS',
   'DELETE_SMS',
   'SET_MSG_READ',
@@ -335,6 +343,9 @@ const FULL_SYNC_CMDS = [
   'sub_network_type',
   'net_select',
   'roam_setting_option',
+  'ACL_mode',
+  'wifi_mac_black_list',
+  'wifi_mac_white_list',
   'loginfo',
 ].join(',');
 
@@ -930,6 +941,7 @@ app.post('/api/router/set', async (req, res) => {
     if (
       goformId.includes('WIFI') ||
       goformId.includes('SSID') ||
+      goformId.includes('MAC') ||
       goformId === 'APPLY_WIFI'
     ) {
       console.info(

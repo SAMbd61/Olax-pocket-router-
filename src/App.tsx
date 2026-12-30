@@ -1152,16 +1152,123 @@ export default function App() {
     blacklist: MacFilterEntry[],
     whitelist: MacFilterEntry[]
   ) => {
-    const activeList =
-      mode === 'blacklist'
-        ? blacklist
-        : mode === 'whitelist'
-          ? whitelist
-          : [];
-    void forwardIfLive('WIFI_MAC_FILTER', {
-      mac_filter_mode: mode === 'off' ? '0' : mode === 'blacklist' ? '1' : '2',
-      mac_filter_list: activeList.map((e) => e.mac).join(';'),
-    });
+    const modeCode = mode === 'off' ? '0' : mode === 'blacklist' ? '1' : '2';
+    const blackMacsComma = blacklist.map((e) => e.mac).join(',');
+    const whiteMacsComma = whitelist.map((e) => e.mac).join(',');
+    const blackMacsSemi = blacklist.map((e) => e.mac).join(';');
+    const whiteMacsSemi = whitelist.map((e) => e.mac).join(';');
+    const blackHosts = blacklist.map((e) => e.label.replace(/[;,]/g, ' ')).join(';');
+    const whiteHosts = whitelist.map((e) => e.label.replace(/[;,]/g, ' ')).join(';');
+    const activeSemi = mode === 'blacklist' ? blackMacsSemi : mode === 'whitelist' ? whiteMacsSemi : '';
+    const activeComma = mode === 'blacklist' ? blackMacsComma : mode === 'whitelist' ? whiteMacsComma : '';
+
+    const attempts: Array<{ cmd: string; payload: Record<string, string | number | boolean> }> = [
+      {
+        // Exact ZTE / Olax M100 Demo-Webs format
+        cmd: 'WIFI_MAC_FILTER',
+        payload: {
+          ACL_mode: modeCode,
+          wifi_mac_black_list: blackMacsComma,
+          wifi_mac_white_list: whiteMacsComma,
+          wifi_hostname_black_list: blackHosts,
+          wifi_hostname_white_list: whiteHosts,
+        },
+      },
+      {
+        cmd: 'WIFI_MAC_FILTER',
+        payload: {
+          ACL_mode: modeCode,
+          wifi_mac_black_list: blackMacsSemi,
+          wifi_mac_white_list: whiteMacsSemi,
+        },
+      },
+      {
+        cmd: 'WIFI_MAC_FILTER',
+        payload: {
+          ACL_mode: modeCode,
+          wifi_mac_black_list: blackMacsComma,
+          wifi_mac_white_list: whiteMacsComma,
+        },
+      },
+      {
+        cmd: 'SET_WIFI_MAC_FILTER',
+        payload: {
+          ACL_mode: modeCode,
+          wifi_mac_black_list: blackMacsComma,
+          wifi_mac_white_list: whiteMacsComma,
+        },
+      },
+      {
+        cmd: 'WIFI_MAC_FILTER',
+        payload: {
+          mac_filter_mode: modeCode,
+          mac_filter_list: activeSemi,
+        },
+      },
+      {
+        cmd: 'WIFI_MAC_FILTER',
+        payload: {
+          mac_filter_mode: modeCode,
+          mac_filter_list: activeComma,
+        },
+      },
+    ];
+
+    void (async () => {
+      if (state.connection.mode !== 'live') return;
+      let lastRes: {
+        ok: boolean;
+        error?: string;
+        detail?: string;
+        sessionMissing?: boolean;
+        data?: Record<string, unknown>;
+      } = { ok: false };
+
+      for (const attempt of attempts) {
+        lastRes = await forwardIfLive(attempt.cmd, attempt.payload, true);
+        if (lastRes.ok) return;
+        if (
+          lastRes.sessionMissing ||
+          (lastRes.error !== 'ROUTER_REJECTED' && lastRes.error !== 'AUTH_OR_REJECTED')
+        ) {
+          break;
+        }
+      }
+
+      if (lastRes.sessionMissing) {
+        try {
+          sessionStorage.removeItem('olax_session_auth');
+        } catch {
+          // Ignore storage errors
+        }
+        setIsAuthenticated(false);
+        notify(
+          isBn
+            ? 'রাউটার সেশন শেষ হয়ে গেছে — অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
+            : 'Router session expired — please sign in again.'
+        );
+        return;
+      }
+
+      if (lastRes.error === 'ROUTER_REJECTED' || lastRes.error === 'AUTH_OR_REJECTED') {
+        const rawCode =
+          lastRes.data?.result !== undefined
+            ? `result=${String(lastRes.data.result)}`
+            : lastRes.detail || lastRes.error;
+        notify(
+          isBn
+            ? `রাউটার MAC ফিল্টার কমান্ড গ্রহণ করেনি (${rawCode}) — Termux লগে বিস্তারিত দেখুন।`
+            : `Router rejected MAC filter command (${rawCode}) — check Termux logs.`
+        );
+      } else {
+        const reason = lastRes.detail || lastRes.error || 'UNREACHABLE';
+        notify(
+          isBn
+            ? `রাউটারে MAC ফিল্টার পাঠানো যায়নি (${reason})`
+            : `Could not send MAC filter to router (${reason})`
+        );
+      }
+    })();
   };
 
   const handleCycleMacFilter = () => {
