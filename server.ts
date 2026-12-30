@@ -20,6 +20,9 @@ app.use(express.json({ limit: '150kb' }));
 const routerCookies = new Map<string, string>();
 const routerProtocol = new Map<string, 'reqproc' | 'goform'>();
 const routerLastAuth = new Map<string, { username: string; password: string }>();
+const routerAuthMethod = new Map<string, string>();
+const routerLastReauthAt = new Map<string, number>();
+const routerWriteInFlight = new Set<string>();
 
 function saveSetCookiesFromNode(ip: string, rawList: string[] | string | undefined): void {
   if (!rawList) return;
@@ -353,30 +356,14 @@ function sha256HexUpper(input: string): string {
   return crypto.createHash('sha256').update(input).digest('hex').toUpperCase();
 }
 
-function sha256HexLower(input: string): string {
-  return crypto.createHash('sha256').update(input).digest('hex').toLowerCase();
-}
-
-function md5HexLower(input: string): string {
-  return crypto.createHash('md5').update(input).digest('hex').toLowerCase();
-}
-
-function computeAdToken(meta: Record<string, unknown>, algo: 'md5' | 'sha256'): string | null {
-  const rd = String(meta.RD ?? '').trim();
-  if (!rd) return null;
-  const ver = `${String(meta.wa_inner_version ?? '').trim()}${String(meta.cr_version ?? '').trim()}`;
-  if (algo === 'md5') {
-    return md5HexLower(md5HexLower(ver) + rd);
-  }
-  return sha256HexUpper(sha256HexUpper(ver) + rd);
-}
-
 async function tryLoginRouter(
   cleanIp: string,
   cleanUser: string,
-  cleanPass: string
+  cleanPass: string,
+  preferredMethodOnly = false
 ): Promise<{
   ok: boolean;
+  locked?: boolean;
   result?: string;
   method?: string;
   model: string;
@@ -397,40 +384,21 @@ async function tryLoginRouter(
     return { ok: true, result: 'already_logged_in', method: 'session', model, firmware, lastResult: {} };
   }
 
-  const attempts: Array<{ method: string; payload: Record<string, string> }> = [
+  const allAttempts: Array<{ method: string; payload: Record<string, string> }> = [
     {
       method: 'base64',
       payload: { password: Buffer.from(cleanPass, 'utf8').toString('base64') },
     },
-    {
-      method: 'plain',
-      payload: { password: cleanPass },
-    },
-    {
-      method: 'base64_with_user',
-      payload: {
-        password: Buffer.from(cleanPass, 'utf8').toString('base64'),
-        username: cleanUser,
-      },
-    },
   ];
   if (meta.LD) {
-    attempts.push({
+    allAttempts.push({
       method: 'sha256_ld',
       payload: { password: sha256HexUpper(sha256HexUpper(cleanPass) + meta.LD) },
-    });
-    attempts.push({
-      method: 'sha256_ld_lower',
-      payload: { password: sha256HexLower(sha256HexLower(cleanPass) + meta.LD) },
-    });
-    attempts.push({
-      method: 'md5_ld',
-      payload: { password: md5HexLower(md5HexLower(cleanPass) + meta.LD) },
     });
   }
   const token = meta.AD || meta.RD;
   if (token) {
-    attempts.push({
+    allAttempts.push({
       method: 'sha256_ad',
       payload: {
         AD: sha256HexUpper(sha256HexUpper(cleanPass) + token),
@@ -438,14 +406,32 @@ async function tryLoginRouter(
       },
     });
   }
-  attempts.push({
-    method: 'md5',
-    payload: { password: md5HexLower(cleanPass) },
+  allAttempts.push({
+    method: 'plain',
+    payload: { password: cleanPass },
   });
-  attempts.push({
-    method: 'plain_with_user',
-    payload: { password: cleanPass, username: cleanUser },
+  allAttempts.push({
+    method: 'base64_with_user',
+    payload: {
+      password: Buffer.from(cleanPass, 'utf8').toString('base64'),
+      username: cleanUser,
+    },
   });
+
+  const savedMethod = routerAuthMethod.get(cleanIp);
+  let attempts: Array<{ method: string; payload: Record<string, string> }>;
+  if (preferredMethodOnly && savedMethod) {
+    const match = allAttempts.find((a) => a.method === savedMethod);
+    attempts = match ? [match] : [allAttempts[0]];
+  } else if (savedMethod) {
+    // Try previously working method first, at most 2 attempts total to avoid lockout
+    const primary = allAttempts.find((a) => a.method === savedMethod);
+    const others = allAttempts.filter((a) => a.method !== savedMethod);
+    attempts = (primary ? [primary, ...others] : allAttempts).slice(0, 2);
+  } else {
+    // First-time login: cap at 3 gentle attempts so Olax never triggers brute-force lockout
+    attempts = allAttempts.slice(0, 3);
+  }
 
   let lastResult: Record<string, unknown> = {};
   for (const attempt of attempts) {
@@ -454,7 +440,12 @@ async function tryLoginRouter(
     const code = String(result.result ?? '');
     if (code === '0' || code === 'success' || code === '4') {
       routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
+      routerAuthMethod.set(cleanIp, attempt.method);
       return { ok: true, result: code, method: attempt.method, model, firmware, lastResult };
+    }
+    // Stop immediately on lockout so we do not extend the router's lockout timer
+    if (code === '3' || code.toLowerCase() === 'locked') {
+      return { ok: false, locked: true, model, firmware, lastResult };
     }
   }
   return { ok: false, model, firmware, lastResult };
@@ -771,6 +762,17 @@ app.post('/api/router/login', async (req, res) => {
       return;
     }
 
+    if (auth.locked) {
+      res.status(429).json({
+        ok: false,
+        error: 'AUTH_LOCKED',
+        result: auth.lastResult,
+        model: auth.model,
+        message: 'বারবার চেষ্টার কারণে রাউটার সাময়িকভাবে লগইন লক করেছে। ৩–৫ মিনিট অপেক্ষা করে অথবা একবার রিস্টার্ট করে আবার চেষ্টা করুন।',
+      });
+      return;
+    }
+
     res.status(401).json({
       ok: false,
       error: 'AUTH_FAILED',
@@ -796,6 +798,10 @@ app.post('/api/router/sync', async (req, res) => {
     return;
   }
   const cleanIp = ip.trim();
+  if (routerWriteInFlight.has(cleanIp)) {
+    res.status(200).json({ ok: false, error: 'BUSY' });
+    return;
+  }
   try {
     // Run sequentially: embedded Demo-Webs (GoAhead) can drop concurrent sockets
     const data = await fetchRouterGet(cleanIp, FULL_SYNC_CMDS, 5500, true).catch(() =>
@@ -887,6 +893,7 @@ app.post('/api/router/set', async (req, res) => {
   const isRejectedCode = (code: string) =>
     code === '1' || code === 'failure' || code === '2' || code === 'error';
 
+  routerWriteInFlight.add(cleanIp);
   try {
     if (goformId === 'LOGOUT') {
       const data = await postRouterSet(cleanIp, goformId, safeParams, 4000).catch(() => ({
@@ -894,6 +901,8 @@ app.post('/api/router/set', async (req, res) => {
       }));
       routerCookies.delete(cleanIp);
       routerLastAuth.delete(cleanIp);
+      routerAuthMethod.delete(cleanIp);
+      routerLastReauthAt.delete(cleanIp);
       res.json({ ok: true, data });
       return;
     }
@@ -901,10 +910,12 @@ app.post('/api/router/set', async (req, res) => {
     let data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
     let code = String(data.result ?? '');
 
-    if (isRejectedCode(code) && goformId !== 'LOGIN') {
-      // 1. If session expired on router, silently re-login once using in-memory session credentials
+    // Single gentle re-login ONLY if explicit auth rejection (result=1), session is dead, and cooldown passed
+    if (code === '1' && goformId !== 'LOGIN') {
       const cachedAuth = routerLastAuth.get(cleanIp);
-      if (cachedAuth) {
+      const lastReauth = routerLastReauthAt.get(cleanIp) ?? 0;
+      if (cachedAuth && Date.now() - lastReauth > 30000) {
+        routerLastReauthAt.set(cleanIp, Date.now());
         const metaCheck = (await fetchRouterGet(cleanIp, 'loginfo', 1800).catch(() => ({}))) as Record<
           string,
           string
@@ -914,26 +925,13 @@ app.post('/api/router/set', async (req, res) => {
           const reAuth = await tryLoginRouter(
             cleanIp,
             cachedAuth.username,
-            cachedAuth.password
+            cachedAuth.password,
+            true // single attempt with saved winning method ONLY (never spray!)
           ).catch(() => null);
           if (reAuth?.ok) {
             data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
             code = String(data.result ?? '');
           }
-        }
-      }
-
-      // 2. Retry with ZTE/Olax anti-CSRF AD token if firmware requires it
-      if (isRejectedCode(code) && !('AD' in safeParams)) {
-        const metaAd = await fetchRouterGet(cleanIp, 'RD,wa_inner_version,cr_version', 2000).catch(
-          () => ({})
-        );
-        for (const algo of ['md5', 'sha256'] as const) {
-          const adToken = computeAdToken(metaAd, algo);
-          if (!adToken) break;
-          data = await postRouterSet(cleanIp, goformId, { ...safeParams, AD: adToken }, 8000);
-          code = String(data.result ?? '');
-          if (!isRejectedCode(code)) break;
         }
       }
     }
@@ -971,6 +969,8 @@ app.post('/api/router/set', async (req, res) => {
       error: 'UNREACHABLE',
       detail,
     });
+  } finally {
+    routerWriteInFlight.delete(cleanIp);
   }
 });
 

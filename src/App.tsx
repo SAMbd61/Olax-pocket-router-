@@ -280,6 +280,7 @@ export default function App() {
   });
   const lastWifiSaveAtRef = useRef<number>(0);
   const isSyncingRef = useRef<boolean>(false);
+  const isCommandInFlightRef = useRef<boolean>(false);
   const consecutiveSyncFailRef = useRef<number>(0);
   const lastAutoProbeAtRef = useRef<number>(0);
 
@@ -322,7 +323,7 @@ export default function App() {
   useEffect(() => {
     if (!isAuthenticated || rebooting || !isLocalOrLanHost()) return;
     const liveTimer = window.setInterval(() => {
-      if (isSyncingRef.current) return;
+      if (isSyncingRef.current || isCommandInFlightRef.current) return;
       void syncFromLiveRouter();
     }, 5000);
     return () => window.clearInterval(liveTimer);
@@ -473,13 +474,16 @@ export default function App() {
   };
 
   const syncFromLiveRouter = async (overrideIp?: string, force = false): Promise<boolean> => {
-    if (isSyncingRef.current && !force) return false;
+    if ((isSyncingRef.current || isCommandInFlightRef.current) && !force) return false;
     isSyncingRef.current = true;
     let res: Awaited<ReturnType<typeof syncRouterStatus>>;
     try {
       res = await syncRouterStatus(overrideIp ?? state.connection.gatewayIp);
     } finally {
       isSyncingRef.current = false;
+    }
+    if (res.error === 'BUSY') {
+      return false;
     }
     if (!res.ok || !res.data) {
       if (!overrideIp && isLocalOrLanHost() && !rebooting) {
@@ -833,43 +837,8 @@ export default function App() {
     const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
     void (async () => {
-      // Lock polling grace period immediately so stale reads cannot overwrite the new draft
-      lastWifiSaveAtRef.current = Date.now();
-      setState((prev) => ({
-        ...prev,
-        wifi: { ...prev.wifi, [band]: next },
-      }));
-
-      const primaryGoform =
-        band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
-      const altSecGoform =
-        band === '5.8ghz' ? 'SET_WIFI_SSID2_SECURITY_INFO' : 'SET_WIFI_SSID1_SECURITY_INFO';
-      const altCipher = defaultCipher === 'CCMP' ? 'TKIPAES' : 'CCMP';
-
-      const attempts: Array<{ cmd: string; payload: Record<string, string | number | boolean> }> = [
-        { cmd: primaryGoform, payload: buildBandPayload(authMode, defaultCipher, true) },
-        { cmd: primaryGoform, payload: buildBandPayload(authMode, altCipher, true) },
-        { cmd: primaryGoform, payload: buildBandPayload(authMode, defaultCipher, false) },
-        {
-          cmd: primaryGoform,
-          payload: buildBandPayload(authMode, defaultCipher, true, {
-            EncrypType: defaultCipher === 'CCMP' ? 'AES' : 'TKIPAES',
-            WPAPSK1: next.password,
-          }),
-        },
-      ];
-      if (authMode === 'WPA2WPA3') {
-        attempts.push({
-          cmd: primaryGoform,
-          payload: buildBandPayload('WPA2PSK', 'CCMP', true),
-        });
-      }
-      attempts.push(
-        { cmd: 'SET_WIFI_SECURITY_INFO', payload: buildBandPayload(authMode, defaultCipher, true) },
-        { cmd: altSecGoform, payload: buildBandPayload(authMode, defaultCipher, true) },
-        { cmd: 'SET_SSID_SETTINGS', payload: buildBandPayload(authMode, defaultCipher, true) }
-      );
-
+      if (isCommandInFlightRef.current) return;
+      isCommandInFlightRef.current = true;
       let res: {
         ok: boolean;
         error?: string;
@@ -877,166 +846,138 @@ export default function App() {
         sessionMissing?: boolean;
         data?: Record<string, unknown>;
       } = { ok: false };
-      let succeededAttempt: { cmd: string; payload: Record<string, string | number | boolean> } | null =
-        null;
-
-      for (const attempt of attempts) {
-        res = await forwardIfLive(attempt.cmd, attempt.payload, true);
-        if (res.ok) {
-          succeededAttempt = attempt;
-          break;
-        }
-        // Stop immediately on network unreachable or missing server session
-        if (
-          res.sessionMissing ||
-          (res.error !== 'ROUTER_REJECTED' && res.error !== 'AUTH_OR_REJECTED')
-        ) {
-          break;
-        }
-      }
-
-      if (res.ok && succeededAttempt) {
-        // 1. If primary goform succeeded, also commit security/passphrase table using the SAME payload
-        if (succeededAttempt.cmd === primaryGoform) {
-          await pause(250);
-          const secRes = await forwardIfLive(
-            'SET_WIFI_SECURITY_INFO',
-            succeededAttempt.payload,
-            true
-          );
-          if (!secRes.ok && secRes.error === 'ROUTER_REJECTED') {
-            await forwardIfLive(altSecGoform, succeededAttempt.payload, true);
-          }
-        }
-
-        // 2. Await SET_WIFI_INFO sequentially (triggers live wireless radio apply on Demo-Webs)
-        await pause(250);
-        if (band === '2.4ghz') {
-          await forwardIfLive(
-            'SET_WIFI_INFO',
-            {
-              wifiEnabled: next.enabled ? '1' : '0',
-              MAX_Access_num: String(next.maxUsers),
-              selectedChannel: next.channel === 'auto' ? '0' : next.channel,
-            },
-            true
-          );
-        } else {
-          await forwardIfLive(
-            'SET_WIFI_INFO',
-            {
-              wifiEnabled: '1',
-              m_ssid_enable: next.enabled ? '1' : '0',
-              m_MAX_Access_num: String(next.maxUsers),
-            },
-            true
-          );
-        }
-
-        // 3. Reload ONLY the Wi-Fi radio (no full router power off/on needed)
-        await pause(250);
-        let radioReloadAccepted = false;
-        const reloadCandidates: Array<[string, Record<string, string | number | boolean>]> = [
-          ['RESTART_WIFI', { wifi_restart: '1' }],
-          ['WIFI_RESTART', {}],
-          ['SET_WIFI_RESTART', { wifi_restart: '1' }],
-          ['APPLY_WIFI', {}],
-        ];
-        for (const [cmd, payload] of reloadCandidates) {
-          const reloadRes = await forwardIfLive(cmd, payload, true);
-          if (reloadRes.ok) {
-            radioReloadAccepted = true;
-            break;
-          }
-          // Connection drop means the router dropped Wi-Fi to apply the change immediately
-          if (reloadRes.error !== 'ROUTER_REJECTED') {
-            radioReloadAccepted = true;
-            break;
-          }
-        }
-
-        // 4. Verify real state directly from the router
-        await pause(350);
-        const readCmd =
-          band === '5.8ghz'
-            ? 'm_SSID,m_WPAPSK1,m_WPAPSK1_encode,m_AuthMode'
-            : 'SSID1,WPAPSK1,WPAPSK1_encode,AuthMode';
-        const readback =
-          state.connection.mode === 'live'
-            ? await routerGetCommand(state.connection.gatewayIp, readCmd)
-            : { ok: false, data: undefined };
-
-        const rd = readback.data;
-        const liveSsid = rd ? (band === '5.8ghz' ? rd.m_SSID : rd.SSID1) : undefined;
-        const livePass = rd
-          ? band === '5.8ghz'
-            ? decodeRouterPassword(rd.m_WPAPSK1, rd.m_WPAPSK1_encode)
-            : decodeRouterPassword(rd.WPAPSK1, rd.WPAPSK1_encode)
-          : null;
-        const ssidMatched = liveSsid === undefined || liveSsid === next.ssid;
-        const passMatched = livePass === null || livePass === next.password;
-
-        if (readback.ok && (!ssidMatched || !passMatched)) {
-          lastWifiSaveAtRef.current = 0;
-          setState((prev) => ({
-            ...prev,
-            wifi: { ...prev.wifi, [band]: prevBandState },
-          }));
-          notify(
-            isBn
-              ? `রাউটার নতুন Wi-Fi নাম/পাসওয়ার্ড সংরক্ষণ করেনি (বর্তমান: ${liveSsid || '—'})। Termux লগ দেখুন বা অ্যাডমিন পাসওয়ার্ড যাচাই করুন।`
-              : `Router did not persist the new Wi-Fi settings (current: ${liveSsid || '—'}). Check Termux logs.`
-          );
-          return;
-        }
-
+      try {
+        // Lock polling grace period immediately so stale reads cannot overwrite the new draft
         lastWifiSaveAtRef.current = Date.now();
-        if (radioReloadAccepted) {
-          notify(
-            isBn
-              ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi নাম ও পাসওয়ার্ড সেভ ও অ্যাপ্লাই হয়েছে। নতুন তথ্য দিয়ে Wi-Fi পুনরায় যুক্ত করুন।`
-              : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi saved and applied. Reconnect using the new name/password.`
-          );
-        } else {
-          notify(
-            isBn
-              ? 'রাউটার সেটিংস সেভ করেছে, কিন্তু শুধু Wi-Fi রিলোড কমান্ড নেয়নি। সাথে সাথে চালু করতে একবার Reboot দিন।'
-              : 'Router saved the settings, but rejected Wi-Fi-only reload. Reboot once to apply immediately.'
-          );
-        }
-      } else {
-        // Revert optimistic UI state so the user always sees the true router configuration
-        lastWifiSaveAtRef.current = 0;
         setState((prev) => ({
           ...prev,
-          wifi: { ...prev.wifi, [band]: prevBandState },
+          wifi: { ...prev.wifi, [band]: next },
         }));
 
-        if (res.sessionMissing) {
-          try {
-            sessionStorage.removeItem('olax_session_auth');
-          } catch {
-            // Ignore storage errors
+        const primaryGoform =
+          band === '5.8ghz' ? 'SET_WIFI_SSID2_SETTINGS' : 'SET_WIFI_SSID1_SETTINGS';
+        const altCipher = defaultCipher === 'CCMP' ? 'TKIPAES' : 'CCMP';
+        const effectiveAuth = authMode === 'WPA2WPA3' ? 'WPA2PSK' : authMode;
+
+        // Keep requests gentle (max 2 attempts) so single-threaded Demo-Webs never crashes/reboots
+        const attempts: Array<{ cmd: string; payload: Record<string, string | number | boolean> }> = [
+          { cmd: primaryGoform, payload: buildBandPayload(effectiveAuth, defaultCipher, true) },
+          { cmd: primaryGoform, payload: buildBandPayload(effectiveAuth, altCipher, true) },
+        ];
+
+        for (const attempt of attempts) {
+          res = await forwardIfLive(attempt.cmd, attempt.payload, true);
+          if (res.ok) break;
+          // Stop immediately unless router explicitly returned ROUTER_REJECTED
+          if (res.sessionMissing || res.error !== 'ROUTER_REJECTED') {
+            break;
           }
-          setIsAuthenticated(false);
+          await pause(500);
+        }
+
+        if (res.ok) {
+          // Wait gently, then send one SET_WIFI_INFO update without spamming reload goforms
+          await pause(600);
+          if (band === '2.4ghz') {
+            await forwardIfLive(
+              'SET_WIFI_INFO',
+              {
+                wifiEnabled: next.enabled ? '1' : '0',
+                MAX_Access_num: String(next.maxUsers),
+                selectedChannel: next.channel === 'auto' ? '0' : next.channel,
+              },
+              true
+            );
+          } else {
+            await forwardIfLive(
+              'SET_WIFI_INFO',
+              {
+                wifiEnabled: '1',
+                m_ssid_enable: next.enabled ? '1' : '0',
+                m_MAX_Access_num: String(next.maxUsers),
+              },
+              true
+            );
+          }
+
+          // Verify real state directly from the router
+          await pause(600);
+          const readCmd =
+            band === '5.8ghz'
+              ? 'm_SSID,m_WPAPSK1,m_WPAPSK1_encode,m_AuthMode'
+              : 'SSID1,WPAPSK1,WPAPSK1_encode,AuthMode';
+          const readback =
+            state.connection.mode === 'live'
+              ? await routerGetCommand(state.connection.gatewayIp, readCmd)
+              : { ok: false, data: undefined };
+
+          const rd = readback.data;
+          const liveSsid = rd ? (band === '5.8ghz' ? rd.m_SSID : rd.SSID1) : undefined;
+          const livePass = rd
+            ? band === '5.8ghz'
+              ? decodeRouterPassword(rd.m_WPAPSK1, rd.m_WPAPSK1_encode)
+              : decodeRouterPassword(rd.WPAPSK1, rd.WPAPSK1_encode)
+            : null;
+          const ssidMatched = liveSsid === undefined || liveSsid === next.ssid;
+          const passMatched = livePass === null || livePass === next.password;
+
+          if (readback.ok && (!ssidMatched || !passMatched)) {
+            lastWifiSaveAtRef.current = 0;
+            setState((prev) => ({
+              ...prev,
+              wifi: { ...prev.wifi, [band]: prevBandState },
+            }));
+            notify(
+              isBn
+                ? `রাউটার নতুন Wi-Fi নাম/পাসওয়ার্ড সংরক্ষণ করেনি (বর্তমান: ${liveSsid || '—'})। Termux লগ দেখুন।`
+                : `Router did not persist the new Wi-Fi settings (current: ${liveSsid || '—'}). Check Termux logs.`
+            );
+            return;
+          }
+
+          lastWifiSaveAtRef.current = Date.now();
           notify(
             isBn
-              ? 'রাউটার সেশন শেষ হয়ে গেছে — অনুগ্রহ করে অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
-              : 'Router session expired — please sign in again with your admin password.'
+              ? `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi সেটিংস সেভ হয়েছে।`
+              : `${band === '2.4ghz' ? '2.4 GHz' : '5.8 GHz'} Wi-Fi settings saved.`
           );
           return;
         }
+      } finally {
+        isCommandInFlightRef.current = false;
+      }
 
-        const rawCode =
-          res.data?.result !== undefined
-            ? `result=${String(res.data.result)}`
-            : res.detail || res.error || 'error';
+      // Revert optimistic UI state so the user always sees the true router configuration
+      lastWifiSaveAtRef.current = 0;
+      setState((prev) => ({
+        ...prev,
+        wifi: { ...prev.wifi, [band]: prevBandState },
+      }));
+
+      if (res.sessionMissing) {
+        try {
+          sessionStorage.removeItem('olax_session_auth');
+        } catch {
+          // Ignore storage errors
+        }
+        setIsAuthenticated(false);
         notify(
           isBn
-            ? `Wi-Fi পরিবর্তন ব্যর্থ (${rawCode}) — লগআউট করে সঠিক অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।`
-            : `Wi-Fi update failed (${rawCode}) — log out and sign in again with the correct admin password.`
+            ? 'রাউটার সেশন শেষ হয়ে গেছে — অনুগ্রহ করে অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
+            : 'Router session expired — please sign in again with your admin password.'
         );
+        return;
       }
+
+      const rawCode =
+        res.data?.result !== undefined
+          ? `result=${String(res.data.result)}`
+          : res.detail || res.error || 'error';
+      notify(
+        isBn
+          ? `Wi-Fi পরিবর্তন ব্যর্থ (${rawCode})।`
+          : `Wi-Fi update failed (${rawCode}).`
+      );
     })();
   };
 
@@ -1152,26 +1093,21 @@ export default function App() {
     blacklist: MacFilterEntry[],
     whitelist: MacFilterEntry[]
   ) => {
+    if (state.connection.mode !== 'live' || isCommandInFlightRef.current) return;
     const modeCode = mode === 'off' ? '0' : mode === 'blacklist' ? '1' : '2';
     const blackMacsComma = blacklist.map((e) => e.mac).join(',');
     const whiteMacsComma = whitelist.map((e) => e.mac).join(',');
     const blackMacsSemi = blacklist.map((e) => e.mac).join(';');
     const whiteMacsSemi = whitelist.map((e) => e.mac).join(';');
-    const blackHosts = blacklist.map((e) => e.label.replace(/[;,]/g, ' ')).join(';');
-    const whiteHosts = whitelist.map((e) => e.label.replace(/[;,]/g, ' ')).join(';');
-    const activeSemi = mode === 'blacklist' ? blackMacsSemi : mode === 'whitelist' ? whiteMacsSemi : '';
-    const activeComma = mode === 'blacklist' ? blackMacsComma : mode === 'whitelist' ? whiteMacsComma : '';
 
+    // Keep to max 2 gentle requests so Demo-Webs never crashes or triggers lockouts
     const attempts: Array<{ cmd: string; payload: Record<string, string | number | boolean> }> = [
       {
-        // Exact ZTE / Olax M100 Demo-Webs format
         cmd: 'WIFI_MAC_FILTER',
         payload: {
           ACL_mode: modeCode,
           wifi_mac_black_list: blackMacsComma,
           wifi_mac_white_list: whiteMacsComma,
-          wifi_hostname_black_list: blackHosts,
-          wifi_hostname_white_list: whiteHosts,
         },
       },
       {
@@ -1182,40 +1118,10 @@ export default function App() {
           wifi_mac_white_list: whiteMacsSemi,
         },
       },
-      {
-        cmd: 'WIFI_MAC_FILTER',
-        payload: {
-          ACL_mode: modeCode,
-          wifi_mac_black_list: blackMacsComma,
-          wifi_mac_white_list: whiteMacsComma,
-        },
-      },
-      {
-        cmd: 'SET_WIFI_MAC_FILTER',
-        payload: {
-          ACL_mode: modeCode,
-          wifi_mac_black_list: blackMacsComma,
-          wifi_mac_white_list: whiteMacsComma,
-        },
-      },
-      {
-        cmd: 'WIFI_MAC_FILTER',
-        payload: {
-          mac_filter_mode: modeCode,
-          mac_filter_list: activeSemi,
-        },
-      },
-      {
-        cmd: 'WIFI_MAC_FILTER',
-        payload: {
-          mac_filter_mode: modeCode,
-          mac_filter_list: activeComma,
-        },
-      },
     ];
 
     void (async () => {
-      if (state.connection.mode !== 'live') return;
+      isCommandInFlightRef.current = true;
       let lastRes: {
         ok: boolean;
         error?: string;
@@ -1224,15 +1130,17 @@ export default function App() {
         data?: Record<string, unknown>;
       } = { ok: false };
 
-      for (const attempt of attempts) {
-        lastRes = await forwardIfLive(attempt.cmd, attempt.payload, true);
-        if (lastRes.ok) return;
-        if (
-          lastRes.sessionMissing ||
-          (lastRes.error !== 'ROUTER_REJECTED' && lastRes.error !== 'AUTH_OR_REJECTED')
-        ) {
-          break;
+      try {
+        for (const attempt of attempts) {
+          lastRes = await forwardIfLive(attempt.cmd, attempt.payload, true);
+          if (lastRes.ok) return;
+          if (lastRes.sessionMissing || lastRes.error !== 'ROUTER_REJECTED') {
+            break;
+          }
+          await new Promise((r) => window.setTimeout(r, 400));
         }
+      } finally {
+        isCommandInFlightRef.current = false;
       }
 
       if (lastRes.sessionMissing) {
@@ -1257,8 +1165,8 @@ export default function App() {
             : lastRes.detail || lastRes.error;
         notify(
           isBn
-            ? `রাউটার MAC ফিল্টার কমান্ড গ্রহণ করেনি (${rawCode}) — Termux লগে বিস্তারিত দেখুন।`
-            : `Router rejected MAC filter command (${rawCode}) — check Termux logs.`
+            ? `রাউটার MAC ফিল্টার কমান্ড গ্রহণ করেনি (${rawCode})।`
+            : `Router rejected MAC filter command (${rawCode}).`
         );
       } else {
         const reason = lastRes.detail || lastRes.error || 'UNREACHABLE';
@@ -1272,17 +1180,15 @@ export default function App() {
   };
 
   const handleCycleMacFilter = () => {
-    setState((prev) => {
-      const idx = MAC_CYCLE.indexOf(prev.macFilterMode);
-      const next = MAC_CYCLE[(idx + 1) % MAC_CYCLE.length];
-      pushMacFilter(next, prev.macBlacklist, prev.macWhitelist);
-      notify(
-        isBn
-          ? `MAC ফিল্টার: ${next === 'off' ? 'বন্ধ' : next === 'blacklist' ? 'ব্ল্যাকলিস্ট' : 'হোয়াইটলিস্ট'}`
-          : `MAC Filter: ${next}`
-      );
-      return { ...prev, macFilterMode: next };
-    });
+    const idx = MAC_CYCLE.indexOf(state.macFilterMode);
+    const next = MAC_CYCLE[(idx + 1) % MAC_CYCLE.length];
+    setState((prev) => ({ ...prev, macFilterMode: next }));
+    pushMacFilter(next, state.macBlacklist, state.macWhitelist);
+    notify(
+      isBn
+        ? `MAC ফিল্টার: ${next === 'off' ? 'বন্ধ' : next === 'blacklist' ? 'ব্ল্যাকলিস্ট' : 'হোয়াইটলিস্ট'}`
+        : `MAC Filter: ${next}`
+    );
   };
 
   const pageTitles: Record<NavTab, { bn: string; en: string }> = {
@@ -1699,23 +1605,24 @@ export default function App() {
           <DevicesView
             state={state}
             onToggleBlock={(deviceId) => {
-              setState((p) => {
-                const target = p.devices.find((d) => d.id === deviceId);
-                if (!target) return p;
-                const mac = target.mac.toUpperCase();
-                const isBlacklisted = p.macBlacklist.some((e) => e.mac.toUpperCase() === mac);
-                const nextBlacklist = isBlacklisted
-                  ? p.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac)
-                  : [{ mac, label: target.nickname || target.hostname }, ...p.macBlacklist];
-                const nextWhitelist = isBlacklisted
-                  ? p.macWhitelist
-                  : p.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
-                const nextMode: MacFilterMode = isBlacklisted
-                  ? p.macFilterMode
-                  : p.macFilterMode === 'off'
-                    ? 'blacklist'
-                    : p.macFilterMode;
-                const updatedDevices = p.devices.map((d) =>
+              const target = state.devices.find((d) => d.id === deviceId);
+              if (!target) return;
+              const mac = target.mac.toUpperCase();
+              const isBlacklisted = state.macBlacklist.some((e) => e.mac.toUpperCase() === mac);
+              const nextBlacklist = isBlacklisted
+                ? state.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac)
+                : [{ mac, label: target.nickname || target.hostname }, ...state.macBlacklist];
+              const nextWhitelist = isBlacklisted
+                ? state.macWhitelist
+                : state.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
+              const nextMode: MacFilterMode = isBlacklisted
+                ? state.macFilterMode
+                : state.macFilterMode === 'off'
+                  ? 'blacklist'
+                  : state.macFilterMode;
+              setState((p) => ({
+                ...p,
+                devices: p.devices.map((d) =>
                   d.mac.toUpperCase() === mac
                     ? {
                         ...d,
@@ -1724,25 +1631,21 @@ export default function App() {
                         currentUpMbps: !isBlacklisted ? 0 : d.currentUpMbps,
                       }
                     : d
-                );
-                pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
-                notify(
-                  isBlacklisted
-                    ? isBn
-                      ? `${target.nickname} ব্ল্যাকলিস্ট থেকে সরানো হয়েছে`
-                      : `${target.nickname} removed from blacklist`
-                    : isBn
-                      ? `${target.nickname} ব্ল্যাকলিস্টে যোগ হয়েছে`
-                      : `${target.nickname} added to blacklist`
-                );
-                return {
-                  ...p,
-                  devices: updatedDevices,
-                  macBlacklist: nextBlacklist,
-                  macWhitelist: nextWhitelist,
-                  macFilterMode: nextMode,
-                };
-              });
+                ),
+                macBlacklist: nextBlacklist,
+                macWhitelist: nextWhitelist,
+                macFilterMode: nextMode,
+              }));
+              pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
+              notify(
+                isBlacklisted
+                  ? isBn
+                    ? `${target.nickname} ব্ল্যাকলিস্ট থেকে সরানো হয়েছে`
+                    : `${target.nickname} removed from blacklist`
+                  : isBn
+                    ? `${target.nickname} ব্ল্যাকলিস্টে যোগ হয়েছে`
+                    : `${target.nickname} added to blacklist`
+              );
             }}
             onRenameDevice={(deviceId, nickname) => {
               setState((p) => ({
@@ -1769,10 +1672,8 @@ export default function App() {
               );
             }}
             onSetMacFilterMode={(mode) => {
-              setState((p) => {
-                pushMacFilter(mode, p.macBlacklist, p.macWhitelist);
-                return { ...p, macFilterMode: mode };
-              });
+              setState((p) => ({ ...p, macFilterMode: mode }));
+              pushMacFilter(mode, state.macBlacklist, state.macWhitelist);
               notify(
                 isBn
                   ? `MAC ফিল্টার: ${mode === 'off' ? 'বন্ধ' : mode === 'blacklist' ? 'ব্ল্যাকলিস্ট' : 'হোয়াইটলিস্ট'}`
@@ -1781,107 +1682,94 @@ export default function App() {
             }}
             onAddToBlacklist={(label, rawMac) => {
               const mac = rawMac.trim().toUpperCase().replace(/-/g, ':');
-              setState((p) => {
-                if (p.macBlacklist.some((e) => e.mac.toUpperCase() === mac)) {
-                  notify(
-                    isBn
-                      ? 'এই MAC ঠিকানাটি আগেই ব্ল্যাকলিস্টে আছে।'
-                      : 'This MAC is already in the blacklist.'
-                  );
-                  return p;
-                }
-                const nextBlacklist: MacFilterEntry[] = [
-                  { mac, label: label.trim() || 'Blocked Device' },
-                  ...p.macBlacklist,
-                ];
-                const nextWhitelist = p.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
-                const nextMode: MacFilterMode = p.macFilterMode === 'off' ? 'blacklist' : p.macFilterMode;
-                const updatedDevices = p.devices.map((d) =>
+              if (state.macBlacklist.some((e) => e.mac.toUpperCase() === mac)) {
+                notify(
+                  isBn
+                    ? 'এই MAC ঠিকানাটি আগেই ব্ল্যাকলিস্টে আছে।'
+                    : 'This MAC is already in the blacklist.'
+                );
+                return;
+              }
+              const nextBlacklist: MacFilterEntry[] = [
+                { mac, label: label.trim() || 'Blocked Device' },
+                ...state.macBlacklist,
+              ];
+              const nextWhitelist = state.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
+              const nextMode: MacFilterMode =
+                state.macFilterMode === 'off' ? 'blacklist' : state.macFilterMode;
+              setState((p) => ({
+                ...p,
+                devices: p.devices.map((d) =>
                   d.mac.toUpperCase() === mac
                     ? { ...d, blocked: true, currentDownMbps: 0, currentUpMbps: 0 }
                     : d
-                );
-                pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
-                notify(
-                  isBn ? `${mac} ব্ল্যাকলিস্টে যোগ হয়েছে` : `${mac} added to blacklist`
-                );
-                return {
-                  ...p,
-                  devices: updatedDevices,
-                  macBlacklist: nextBlacklist,
-                  macWhitelist: nextWhitelist,
-                  macFilterMode: nextMode,
-                };
-              });
+                ),
+                macBlacklist: nextBlacklist,
+                macWhitelist: nextWhitelist,
+                macFilterMode: nextMode,
+              }));
+              pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
+              notify(isBn ? `${mac} ব্ল্যাকলিস্টে যোগ হয়েছে` : `${mac} added to blacklist`);
             }}
             onRemoveFromBlacklist={(rawMac) => {
               const mac = rawMac.trim().toUpperCase();
-              setState((p) => {
-                const nextBlacklist = p.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac);
-                const updatedDevices = p.devices.map((d) =>
+              const nextBlacklist = state.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac);
+              setState((p) => ({
+                ...p,
+                devices: p.devices.map((d) =>
                   d.mac.toUpperCase() === mac ? { ...d, blocked: false } : d
-                );
-                if (p.macFilterMode === 'blacklist') {
-                  pushMacFilter('blacklist', nextBlacklist, p.macWhitelist);
-                }
-                notify(
-                  isBn ? `${mac} ব্ল্যাকলিস্ট থেকে সরানো হয়েছে` : `${mac} removed from blacklist`
-                );
-                return {
-                  ...p,
-                  devices: updatedDevices,
-                  macBlacklist: nextBlacklist,
-                };
-              });
+                ),
+                macBlacklist: nextBlacklist,
+              }));
+              if (state.macFilterMode === 'blacklist') {
+                pushMacFilter('blacklist', nextBlacklist, state.macWhitelist);
+              }
+              notify(
+                isBn ? `${mac} ব্ল্যাকলিস্ট থেকে সরানো হয়েছে` : `${mac} removed from blacklist`
+              );
             }}
             onAddToWhitelist={(label, rawMac) => {
               const mac = rawMac.trim().toUpperCase().replace(/-/g, ':');
-              setState((p) => {
-                if (p.macWhitelist.some((e) => e.mac.toUpperCase() === mac)) {
-                  notify(
-                    isBn
-                      ? 'এই MAC ঠিকানাটি আগেই হোয়াইটলিস্টে আছে।'
-                      : 'This MAC is already in the whitelist.'
-                  );
-                  return p;
-                }
-                const nextWhitelist: MacFilterEntry[] = [
-                  { mac, label: label.trim() || 'Allowed Device' },
-                  ...p.macWhitelist,
-                ];
-                const nextBlacklist = p.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac);
-                const nextMode: MacFilterMode = p.macFilterMode === 'off' ? 'whitelist' : p.macFilterMode;
-                const updatedDevices = p.devices.map((d) =>
-                  d.mac.toUpperCase() === mac ? { ...d, blocked: false } : d
-                );
-                pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
+              if (state.macWhitelist.some((e) => e.mac.toUpperCase() === mac)) {
                 notify(
-                  isBn ? `${mac} হোয়াইটলিস্টে যোগ হয়েছে` : `${mac} added to whitelist`
+                  isBn
+                    ? 'এই MAC ঠিকানাটি আগেই হোয়াইটলিস্টে আছে।'
+                    : 'This MAC is already in the whitelist.'
                 );
-                return {
-                  ...p,
-                  devices: updatedDevices,
-                  macBlacklist: nextBlacklist,
-                  macWhitelist: nextWhitelist,
-                  macFilterMode: nextMode,
-                };
-              });
+                return;
+              }
+              const nextWhitelist: MacFilterEntry[] = [
+                { mac, label: label.trim() || 'Allowed Device' },
+                ...state.macWhitelist,
+              ];
+              const nextBlacklist = state.macBlacklist.filter((e) => e.mac.toUpperCase() !== mac);
+              const nextMode: MacFilterMode =
+                state.macFilterMode === 'off' ? 'whitelist' : state.macFilterMode;
+              setState((p) => ({
+                ...p,
+                devices: p.devices.map((d) =>
+                  d.mac.toUpperCase() === mac ? { ...d, blocked: false } : d
+                ),
+                macBlacklist: nextBlacklist,
+                macWhitelist: nextWhitelist,
+                macFilterMode: nextMode,
+              }));
+              pushMacFilter(nextMode, nextBlacklist, nextWhitelist);
+              notify(isBn ? `${mac} হোয়াইটলিস্টে যোগ হয়েছে` : `${mac} added to whitelist`);
             }}
             onRemoveFromWhitelist={(rawMac) => {
               const mac = rawMac.trim().toUpperCase();
-              setState((p) => {
-                const nextWhitelist = p.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
-                if (p.macFilterMode === 'whitelist') {
-                  pushMacFilter('whitelist', p.macBlacklist, nextWhitelist);
-                }
-                notify(
-                  isBn ? `${mac} হোয়াইটলিস্ট থেকে সরানো হয়েছে` : `${mac} removed from whitelist`
-                );
-                return {
-                  ...p,
-                  macWhitelist: nextWhitelist,
-                };
-              });
+              const nextWhitelist = state.macWhitelist.filter((e) => e.mac.toUpperCase() !== mac);
+              setState((p) => ({
+                ...p,
+                macWhitelist: nextWhitelist,
+              }));
+              if (state.macFilterMode === 'whitelist') {
+                pushMacFilter('whitelist', state.macBlacklist, nextWhitelist);
+              }
+              notify(
+                isBn ? `${mac} হোয়াইটলিস্ট থেকে সরানো হয়েছে` : `${mac} removed from whitelist`
+              );
             }}
           />
         )}
