@@ -216,11 +216,20 @@ export function NetworkManagerView({
 
     // 6. Active APN
     const activeApn = state.apns.find((a) => a.isActive);
+    const autoApnActive = !activeApn && state.mobileDataEnabled;
     items.push({
       id: 'apn',
       label: isBn ? 'সক্রিয় APN প্রোফাইল' : 'Active APN Profile',
-      status: activeApn ? 'pass' : 'fail',
-      detail: activeApn ? `${activeApn.name} (${activeApn.apn})` : isBn ? 'কোনো APN সক্রিয় নেই' : 'No active APN',
+      status: activeApn || autoApnActive ? 'pass' : 'fail',
+      detail: activeApn
+        ? `${activeApn.name} (${activeApn.apn})`
+        : autoApnActive
+          ? isBn
+            ? `অটো APN সক্রিয় (${state.carrier || 'রাউটার SIM'})`
+            : `Auto APN active (${state.carrier || 'Router SIM'})`
+          : isBn
+            ? 'কোনো APN সক্রিয় নেই'
+            : 'No active APN',
     });
 
     // 7. Data plan limit
