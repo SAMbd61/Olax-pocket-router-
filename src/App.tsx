@@ -1086,6 +1086,24 @@ export default function App() {
         isCommandInFlightRef.current = false;
       }
 
+      if (lastRes.ok) {
+        notify(
+          isBn
+            ? 'রাউটারে MAC ফিল্টার আপডেট হয়েছে।'
+            : 'MAC filter updated on router.'
+        );
+        return;
+      }
+
+      if (lastRes.error === 'BUSY') {
+        notify(
+          isBn
+            ? 'রাউটার এখন ব্যস্ত — কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
+            : 'Router is busy — please try again in a few seconds.'
+        );
+        return;
+      }
+
       if (lastRes.sessionMissing) {
         try {
           sessionStorage.removeItem('olax_session_auth');
