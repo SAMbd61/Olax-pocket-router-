@@ -243,6 +243,9 @@ const ALLOWED_GET_CMDS = new Set([
   'wifi_sleep_time',
   'sms_unread_num',
   'sms_data_total',
+  'ussd_data_info',
+  'ussd_write_flag',
+  'ussd_action',
   'imei',
   'iccid',
   'sim_iccid',
@@ -1050,6 +1053,201 @@ app.post('/api/router/set', async (req, res) => {
       ok: false,
       error: 'UNREACHABLE',
       detail,
+    });
+  } finally {
+    routerWriteInFlight.delete(cleanIp);
+  }
+});
+
+function decodeRouterUcs2Hex(raw: unknown): string {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  if (/^[0-9a-fA-F]+$/.test(str) && str.length >= 4 && str.length % 4 === 0) {
+    try {
+      const units: number[] = [];
+      for (let i = 0; i < str.length; i += 4) {
+        units.push(parseInt(str.slice(i, i + 4), 16));
+      }
+      const decoded = String.fromCharCode(...units).replace(/\0/g, '').trim();
+      if (decoded) return decoded;
+    } catch {
+      // Fallback to raw text
+    }
+  }
+  return str;
+}
+
+function formatRouterSmsDate(raw: unknown): string {
+  const str = String(raw ?? '').trim();
+  const parts = str.split(',');
+  if (parts.length >= 5) {
+    const yy = parts[0].trim();
+    const year = yy.length === 2 ? `20${yy}` : yy;
+    const mm = parts[1].trim().padStart(2, '0');
+    const dd = parts[2].trim().padStart(2, '0');
+    const hh = parts[3].trim().padStart(2, '0');
+    const min = parts[4].trim().padStart(2, '0');
+    return `${year}-${mm}-${dd} ${hh}:${min}`;
+  }
+  return str || '';
+}
+
+app.post('/api/router/sms', async (req, res) => {
+  const { ip } = req.body ?? {};
+  if (!isValidPrivateRouterIp(ip)) {
+    res.status(400).json({ ok: false, error: 'INVALID_IP' });
+    return;
+  }
+  const cleanIp = ip.trim();
+  if (routerWriteInFlight.has(cleanIp)) {
+    res.status(200).json({ ok: false, error: 'BUSY' });
+    return;
+  }
+
+  const preferred = routerProtocol.get(cleanIp);
+  const endpoints =
+    preferred === 'goform'
+      ? ['/goform/goform_get_cmd_process', '/reqproc/proc_get']
+      : ['/reqproc/proc_get', '/goform/goform_get_cmd_process'];
+
+  const fetchStore = async (memStore: '1' | '2') => {
+    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=100&mem_store=${memStore}&tags=10&order_by=order+by+id+desc`;
+    for (const ep of endpoints) {
+      try {
+        const { status, text } = await rawRouterHttpRequest(cleanIp, 'GET', `${ep}?${qs}`, undefined, 5000);
+        if (status < 200 || status >= 300) continue;
+        const cleaned = text.replace(/^\uFEFF/, '').trim();
+        if (!cleaned || cleaned.startsWith('<')) continue;
+        const parsed = JSON.parse(cleaned) as { messages?: Array<Record<string, unknown>> };
+        if (Array.isArray(parsed.messages)) {
+          return parsed.messages;
+        }
+      } catch {
+        // Try next endpoint
+      }
+    }
+    return null;
+  };
+
+  try {
+    let rawMessages = await fetchStore('1');
+    if (!rawMessages || rawMessages.length === 0) {
+      const simMessages = await fetchStore('2');
+      if (simMessages && simMessages.length > 0) {
+        rawMessages = simMessages;
+      }
+    }
+
+    const list = Array.isArray(rawMessages) ? rawMessages : [];
+    const messages = list.map((m, idx) => {
+      const tag = String(m.tag ?? '0');
+      const isSent = tag === '2' || tag === '3' || tag === '4';
+      return {
+        id: String(m.id ?? `sms-${idx}`),
+        folder: isSent ? ('sent' as const) : ('inbox' as const),
+        sender: String(m.number ?? '').trim() || 'Unknown',
+        body: decodeRouterUcs2Hex(m.content),
+        timestamp: formatRouterSmsDate(m.date),
+        read: tag !== '1',
+      };
+    });
+
+    res.json({ ok: true, messages });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: 'UNREACHABLE',
+      detail: err instanceof Error ? err.message : 'SMS fetch failed',
+    });
+  }
+});
+
+app.post('/api/router/ussd', async (req, res) => {
+  const { ip, code } = req.body ?? {};
+  if (!isValidPrivateRouterIp(ip)) {
+    res.status(400).json({ ok: false, error: 'INVALID_IP' });
+    return;
+  }
+  const cleanCode = typeof code === 'string' ? code.trim() : '';
+  if (!cleanCode || !/^[*#0-9+]+$/.test(cleanCode)) {
+    res.status(400).json({ ok: false, error: 'INVALID_USSD_CODE' });
+    return;
+  }
+
+  const cleanIp = ip.trim();
+  const hasLocalSession = routerCookies.has(cleanIp) || routerAuthenticatedAt.has(cleanIp);
+  if (!hasLocalSession) {
+    res.status(200).json({
+      ok: false,
+      error: 'SESSION_MISSING',
+      sessionMissing: true,
+    });
+    return;
+  }
+
+  routerWriteInFlight.add(cleanIp);
+  try {
+    const sendRes = await postRouterSet(
+      cleanIp,
+      'USSD_PROCESS',
+      {
+        USSD_operator: 'ussd_send',
+        USSD_send_number: cleanCode,
+        notCallback: 'true',
+      },
+      7000
+    );
+    const sendCode = String(sendRes.result ?? '');
+    if (sendCode === 'failure' || sendCode === 'error' || sendCode === '1') {
+      res.status(200).json({
+        ok: false,
+        error: 'ROUTER_REJECTED',
+        detail: `result=${sendCode}`,
+      });
+      return;
+    }
+
+    // Gently poll the router for the carrier USSD reply (up to ~12s)
+    for (let i = 0; i < 8; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+      const info = (await fetchRouterGet(
+        cleanIp,
+        'ussd_write_flag,ussd_data_info',
+        3500,
+        true
+      ).catch(() => ({}))) as Record<string, unknown>;
+
+      const flag = String(info.ussd_write_flag ?? '');
+      const rawData =
+        typeof info.ussd_data_info === 'object' && info.ussd_data_info !== null
+          ? (info.ussd_data_info as Record<string, unknown>).ussd_data
+          : info.ussd_data_info;
+      const decoded = decodeRouterUcs2Hex(rawData);
+
+      if (decoded && (flag === '15' || flag === '16' || flag === '17' || flag === '1' || flag === '0' || !flag)) {
+        res.json({ ok: true, reply: decoded, flag });
+        return;
+      }
+      if (flag === '14' || flag === '18') {
+        res.status(200).json({
+          ok: false,
+          error: 'USSD_FAILED',
+          detail: `flag=${flag}`,
+        });
+        return;
+      }
+    }
+
+    res.status(200).json({
+      ok: false,
+      error: 'USSD_TIMEOUT',
+      detail: 'NO_CARRIER_REPLY',
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: 'UNREACHABLE',
+      detail: err instanceof Error ? err.message : 'USSD request failed',
     });
   } finally {
     routerWriteInFlight.delete(cleanIp);

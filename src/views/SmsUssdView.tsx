@@ -1,18 +1,24 @@
-import { useState } from 'react';
-import { PhoneCall, Search, Send, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { PhoneCall, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
 import { RouterState } from '../types';
 import { BD_CARRIER_PRESETS } from '../data/presets';
 
 interface SmsUssdViewProps {
   state: RouterState;
+  smsLoading?: boolean;
+  ussdLoading?: boolean;
+  onRefreshSms: () => void;
   onSendSms: (recipient: string, body: string) => void;
   onMarkRead: (id: string) => void;
   onDeleteSms: (id: string) => void;
-  onRunUssd: (code: string) => string;
+  onRunUssd: (code: string) => Promise<string>;
 }
 
 export function SmsUssdView({
   state,
+  smsLoading = false,
+  ussdLoading = false,
+  onRefreshSms,
   onSendSms,
   onMarkRead,
   onDeleteSms,
@@ -44,6 +50,13 @@ export function SmsUssdView({
   });
   const selectedMsg = messages.find((m) => m.id === selectedId) ?? messages[0] ?? null;
 
+  useEffect(() => {
+    if (!selectedId && state.sms.length > 0) {
+      const first = state.sms.find((m) => m.folder === folder) ?? state.sms[0];
+      if (first) setSelectedId(first.id);
+    }
+  }, [state.sms, folder, selectedId]);
+
   const handleSelectMessage = (id: string) => {
     setSelectedId(id);
     onMarkRead(id);
@@ -61,10 +74,17 @@ export function SmsUssdView({
 
   const handleExecuteUssd = (codeToRun: string) => {
     const clean = codeToRun.trim();
-    if (!clean) return;
+    if (!clean || ussdLoading) return;
     setUssdCode(clean);
-    const reply = onRunUssd(clean);
-    setUssdOutput(reply);
+    setUssdOutput(
+      isBn
+        ? `${clean} ডায়াল করা হয়েছে — অপারেটরের উত্তরের জন্য অপেক্ষা করা হচ্ছে...`
+        : `Dialing ${clean} — waiting for carrier reply...`
+    );
+    void (async () => {
+      const reply = await onRunUssd(clean);
+      setUssdOutput(reply);
+    })();
   };
 
   return (
@@ -181,6 +201,15 @@ export function SmsUssdView({
               </button>
             </div>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onRefreshSms}
+                disabled={smsLoading}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${smsLoading ? 'animate-spin' : ''}`} />
+                {isBn ? 'রিফ্রেশ' : 'Refresh'}
+              </button>
               {folder === 'inbox' && (
                 <button
                   type="button"
@@ -194,7 +223,7 @@ export function SmsUssdView({
                   {isBn ? 'অপঠিত' : 'Unread'}
                 </button>
               )}
-              <div className="relative w-36 sm:w-44">
+              <div className="relative w-32 sm:w-44">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
@@ -314,10 +343,21 @@ export function SmsUssdView({
             />
             <button
               type="submit"
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-600"
+              disabled={ussdLoading}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-600"
             >
-              <PhoneCall className="h-3.5 w-3.5" />
-              {isBn ? 'ডায়াল' : 'Dial'}
+              {ussdLoading ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <PhoneCall className="h-3.5 w-3.5" />
+              )}
+              {ussdLoading
+                ? isBn
+                  ? 'অপেক্ষা...'
+                  : 'Waiting...'
+                : isBn
+                  ? 'ডায়াল'
+                  : 'Dial'}
             </button>
           </form>
 

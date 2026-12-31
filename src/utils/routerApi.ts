@@ -154,3 +154,59 @@ export async function routerGetCommand(
     };
   }
 }
+
+export async function fetchRouterSms(
+  ip: string
+): Promise<{
+  ok: boolean;
+  messages?: Array<{
+    id: string;
+    folder: 'inbox' | 'sent';
+    sender: string;
+    body: string;
+    timestamp: string;
+    read: boolean;
+  }>;
+  error?: string;
+  detail?: string;
+}> {
+  try {
+    const res = await fetch('/api/router/sms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip.trim() }),
+    });
+    return await res.json();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'SMS request failed',
+    };
+  }
+}
+
+export async function executeRouterUssd(
+  ip: string,
+  code: string
+): Promise<{
+  ok: boolean;
+  reply?: string;
+  flag?: string;
+  sessionMissing?: boolean;
+  error?: string;
+  detail?: string;
+}> {
+  try {
+    const res = await fetch('/api/router/ussd', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip.trim(), code: code.trim() }),
+    });
+    return await res.json();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'USSD request failed',
+    };
+  }
+}

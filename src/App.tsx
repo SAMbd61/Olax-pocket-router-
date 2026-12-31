@@ -24,6 +24,8 @@ import {
 } from './data/presets';
 import {
   checkRouterSession,
+  executeRouterUssd,
+  fetchRouterSms,
   probeRouter,
   RawRouterStation,
   routerGetCommand,
@@ -279,6 +281,8 @@ export default function App() {
   const isCommandInFlightRef = useRef<boolean>(false);
   const consecutiveSyncFailRef = useRef<number>(0);
   const lastAutoProbeAtRef = useRef<number>(0);
+  const [smsLoading, setSmsLoading] = useState(false);
+  const [ussdLoading, setUssdLoading] = useState(false);
 
   const isLocalOrLanHost = () => {
     const h = window.location.hostname;
@@ -309,6 +313,56 @@ export default function App() {
       // Ignore quota errors
     }
   }, [state]);
+
+  const encodeUcs2Hex = (text: string) => {
+    let hex = '';
+    for (let i = 0; i < text.length; i++) {
+      hex += text.charCodeAt(i).toString(16).padStart(4, '0');
+    }
+    return hex.toUpperCase();
+  };
+
+  const formatSmsTimeForRouter = () => {
+    const d = new Date();
+    const yy = String(d.getFullYear()).slice(-2);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const tzOffsetQ = Math.round((-d.getTimezoneOffset()) / 15);
+    const tz = `${tzOffsetQ >= 0 ? '+' : ''}${tzOffsetQ}`;
+    return `${yy};${pad(d.getMonth() + 1)};${pad(d.getDate())};${pad(d.getHours())};${pad(d.getMinutes())};${pad(d.getSeconds())};${tz}`;
+  };
+
+  const refreshLiveSms = async (showToast = false) => {
+    if (state.connection.mode !== 'live' || smsLoading) return;
+    setSmsLoading(true);
+    try {
+      const res = await fetchRouterSms(state.connection.gatewayIp);
+      if (res.ok && Array.isArray(res.messages)) {
+        setState((prev) => ({ ...prev, sms: res.messages ?? [] }));
+        if (showToast) {
+          notify(
+            isBn
+              ? `রাউটার থেকে ${res.messages.length}টি SMS লোড হয়েছে।`
+              : `Loaded ${res.messages.length} SMS from router.`
+          );
+        }
+      } else if (showToast) {
+        notify(
+          isBn
+            ? `SMS লোড করা যায়নি (${res.error || 'UNREACHABLE'})।`
+            : `Could not load SMS (${res.error || 'UNREACHABLE'}).`
+        );
+      }
+    } finally {
+      setSmsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'sms' && isAuthenticated && state.connection.mode === 'live') {
+      void refreshLiveSms(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, isAuthenticated, state.connection.mode, state.connection.gatewayIp]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', state.theme === 'dark');
@@ -1467,6 +1521,11 @@ export default function App() {
         {activeTab === 'sms' && (
           <SmsUssdView
             state={state}
+            smsLoading={smsLoading}
+            ussdLoading={ussdLoading}
+            onRefreshSms={() => {
+              void refreshLiveSms(true);
+            }}
             onSendSms={(recipient, body) => {
               setState((p) => ({
                 ...p,
@@ -1482,8 +1541,29 @@ export default function App() {
                   ...p.sms,
                 ],
               }));
-              void forwardIfLive('SEND_SMS', { Number: recipient, MessageBody: body });
-              notify(isBn ? 'SMS পাঠানো হয়েছে' : 'SMS sent');
+              void (async () => {
+                const res = await forwardIfLive(
+                  'SEND_SMS',
+                  {
+                    Number: recipient,
+                    sms_time: formatSmsTimeForRouter(),
+                    MessageBody: encodeUcs2Hex(body),
+                    ID: '-1',
+                    encode_type: 'UNICODE',
+                  },
+                  true
+                );
+                if (res.ok) {
+                  notify(isBn ? 'SMS পাঠানো হয়েছে।' : 'SMS sent.');
+                } else {
+                  const reason = res.detail || res.error || 'UNREACHABLE';
+                  notify(
+                    isBn
+                      ? `SMS পাঠানো ব্যর্থ (${reason})`
+                      : `Failed to send SMS (${reason})`
+                  );
+                }
+              })();
             }}
             onMarkRead={(id) => {
               setState((p) => ({
@@ -1497,15 +1577,42 @@ export default function App() {
               void forwardIfLive('DELETE_SMS', { msg_id: id });
               notify(isBn ? 'মেসেজ মুছে ফেলা হয়েছে' : 'Message deleted');
             }}
-            onRunUssd={(code) => {
-              void forwardIfLive('USSD_PROCESS', {
-                USSD_operator: 'ussd_send',
-                USSD_send_number: code,
-              });
-              notify(isBn ? `USSD ${code} রাউটারে পাঠানো হয়েছে` : `USSD ${code} sent to router`);
-              return isBn
-                ? `${code} কোডটি লাইভ রাউটারে পাঠানো হয়েছে। অপারেটরের উত্তর রাউটারের SMS/USSD প্যানেলে আসবে।`
-                : `Sent ${code} to the live router. Carrier response will arrive from the router.`;
+            onRunUssd={async (code) => {
+              if (state.connection.mode !== 'live') {
+                return isBn
+                  ? 'লাইভ রাউটার সংযুক্ত নেই।'
+                  : 'Live router is not connected.';
+              }
+              setUssdLoading(true);
+              try {
+                const res = await executeRouterUssd(state.connection.gatewayIp, code);
+                if (res.ok && res.reply) {
+                  notify(isBn ? `USSD উত্তর পাওয়া গেছে (${code})` : `USSD reply received (${code})`);
+                  return res.reply;
+                }
+                if (res.sessionMissing) {
+                  try {
+                    sessionStorage.removeItem('olax_session_auth');
+                  } catch {
+                    // Ignore storage errors
+                  }
+                  setIsAuthenticated(false);
+                  return isBn
+                    ? 'রাউটার সেশন শেষ হয়ে গেছে — অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
+                    : 'Router session expired — please sign in again.';
+                }
+                if (res.error === 'USSD_TIMEOUT') {
+                  return isBn
+                    ? `${code} কোড পাঠানো হয়েছিল, কিন্তু রাউটার থেকে অপারেটরের কোনো উত্তর পাওয়া যায়নি (সময় শেষ)।`
+                    : `Sent ${code}, but no carrier reply arrived in time.`;
+                }
+                const reason = res.detail || res.error || 'error';
+                return isBn
+                  ? `USSD ব্যর্থ হয়েছে (${reason})।`
+                  : `USSD failed (${reason}).`;
+              } finally {
+                setUssdLoading(false);
+              }
             }}
           />
         )}
