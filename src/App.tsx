@@ -48,6 +48,8 @@ import { NetworkView } from './views/NetworkView';
 import { DevicesView } from './views/DevicesView';
 import { DataView } from './views/DataView';
 import { MatrixBackground } from './components/MatrixBackground';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const STORAGE_KEY = 'olax_m100_controller_state_v3';
 const MAC_CYCLE: MacFilterMode[] = ['off', 'blacklist', 'whitelist'];
@@ -1280,6 +1282,7 @@ export default function App() {
             );
           }}
         />
+        <OfflineIndicator language={state.language} />
       </div>
     );
   }
@@ -1311,6 +1314,7 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <PWAInstallButton language={state.language} />
             <button
               type="button"
               onClick={() =>
@@ -1880,6 +1884,8 @@ export default function App() {
           {toast}
         </div>
       )}
+
+      <OfflineIndicator language={state.language} />
     </div>
   );
 }

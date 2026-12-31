@@ -1,3 +1,15 @@
+import {
+  isNativeCapacitor,
+  nativeCheckSession,
+  nativeExecuteUssd,
+  nativeFetchSms,
+  nativeGetCommand,
+  nativeLoginRouter,
+  nativeProbeRouter,
+  nativeSetCommand,
+  nativeSyncRouter,
+} from './nativeRouter';
+
 export interface RawRouterStation {
   mac_addr?: string;
   hostname?: string;
@@ -33,6 +45,7 @@ export interface LoginResponse {
 }
 
 export async function probeRouter(ip: string): Promise<ProbeResponse> {
+  if (isNativeCapacitor()) return nativeProbeRouter(ip);
   try {
     const res = await fetch('/api/router/probe', {
       method: 'POST',
@@ -54,6 +67,7 @@ export async function loginRouter(
   username: string,
   password: string
 ): Promise<LoginResponse> {
+  if (isNativeCapacitor()) return nativeLoginRouter(ip, username, password);
   try {
     const res = await fetch('/api/router/login', {
       method: 'POST',
@@ -80,6 +94,7 @@ export async function syncRouterStatus(
   stations?: RawRouterStation[];
   error?: string;
 }> {
+  if (isNativeCapacitor()) return nativeSyncRouter(ip);
   try {
     const res = await fetch('/api/router/sync', {
       method: 'POST',
@@ -98,6 +113,7 @@ export async function syncRouterStatus(
 export async function checkRouterSession(
   ip: string
 ): Promise<{ ok: boolean; hasSession: boolean }> {
+  if (isNativeCapacitor()) return nativeCheckSession(ip);
   try {
     const res = await fetch('/api/router/session', {
       method: 'POST',
@@ -121,6 +137,7 @@ export async function routerSetCommand(
   detail?: string;
   sessionMissing?: boolean;
 }> {
+  if (isNativeCapacitor()) return nativeSetCommand(ip, goformId, params);
   try {
     const res = await fetch('/api/router/set', {
       method: 'POST',
@@ -140,6 +157,7 @@ export async function routerGetCommand(
   ip: string,
   cmd: string
 ): Promise<{ ok: boolean; data?: Record<string, string>; error?: string }> {
+  if (isNativeCapacitor()) return nativeGetCommand(ip, cmd);
   try {
     const res = await fetch('/api/router/get', {
       method: 'POST',
@@ -170,6 +188,7 @@ export async function fetchRouterSms(
   error?: string;
   detail?: string;
 }> {
+  if (isNativeCapacitor()) return nativeFetchSms(ip);
   try {
     const res = await fetch('/api/router/sms', {
       method: 'POST',
@@ -196,6 +215,7 @@ export async function executeRouterUssd(
   error?: string;
   detail?: string;
 }> {
+  if (isNativeCapacitor()) return nativeExecuteUssd(ip, code);
   try {
     const res = await fetch('/api/router/ussd', {
       method: 'POST',
