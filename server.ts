@@ -985,7 +985,12 @@ app.post('/api/router/set', async (req, res) => {
     code === '1' || code === 'failure' || code === '2' || code === 'error';
 
   const isWifiWrite =
-    goformId.includes('WIFI') || goformId.includes('SSID') || goformId === 'APPLY_WIFI';
+    (goformId.includes('WIFI') || goformId.includes('SSID') || goformId === 'APPLY_WIFI') &&
+    goformId !== 'SET_WIFI_SLEEP_INFO' &&
+    goformId !== 'SET_WIFI_SLEEP_TIME' &&
+    goformId !== 'SET_WIFI_COVERAGE' &&
+    goformId !== 'WIFI_MAC_FILTER' &&
+    goformId !== 'SET_WIFI_MAC_FILTER';
   if (isWifiWrite) {
     const lastWifiAt = routerLastWifiWriteAt.get(cleanIp) ?? 0;
     if (Date.now() - lastWifiAt < 4000) {

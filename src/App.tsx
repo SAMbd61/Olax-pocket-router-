@@ -674,7 +674,16 @@ export default function App() {
           sleepTimer: (() => {
             const raw = String(d.Sleep_interval ?? '').trim();
             if (raw === '0' || raw === 'never') return 'never';
-            if (raw === '10' || raw === '15' || raw === '30' || raw === '60') return raw;
+            if (
+              raw === '5' ||
+              raw === '10' ||
+              raw === '20' ||
+              raw === '30' ||
+              raw === '60' ||
+              raw === '120'
+            ) {
+              return raw;
+            }
             return prev.battery.sleepTimer;
           })(),
         },

@@ -44,12 +44,14 @@ interface DiagnosticItem {
 
 type ModalKind = 'none' | 'reboot' | 'reset' | 'password' | 'sleep' | 'range' | 'diagnostics';
 
-const SLEEP_OPTIONS: Array<{ id: SleepTimerOption; labelBn: string; labelEn: string; descBn: string; descEn: string }> = [
-  { id: '10', labelBn: '১০ মিনিট', labelEn: '10 minutes', descBn: 'দ্রুত ব্যাটারি সেভ করে', descEn: 'Fastest battery saving' },
-  { id: '15', labelBn: '১৫ মিনিট', labelEn: '15 minutes', descBn: 'স্বাভাবিক ব্যবহারের জন্য ভালো', descEn: 'Balanced idle standby' },
-  { id: '30', labelBn: '৩০ মিনিট', labelEn: '30 minutes', descBn: 'প্রস্তাবিত সেটিং', descEn: 'Recommended setting' },
-  { id: '60', labelBn: '১ ঘন্টা', labelEn: '1 hour', descBn: 'দীর্ঘক্ষণ কানেক্টেড থাকে', descEn: 'Stays awake longer' },
-  { id: 'never', labelBn: 'কখনো না (সবসময় চালু)', labelEn: 'Never (Always On)', descBn: 'স্লিপ মোড বন্ধ রাখবে', descEn: 'Disable auto sleep' },
+const SLEEP_OPTIONS: Array<{ id: SleepTimerOption; labelBn: string; labelEn: string }> = [
+  { id: 'never', labelBn: 'Never Sleep (সবসময় চালু)', labelEn: 'Never Sleep' },
+  { id: '5', labelBn: '৫ মিনিট (5 Minutes)', labelEn: '5 Minutes' },
+  { id: '10', labelBn: '১০ মিনিট (10 Minutes)', labelEn: '10 Minutes' },
+  { id: '20', labelBn: '২০ মিনিট (20 Minutes)', labelEn: '20 Minutes' },
+  { id: '30', labelBn: '৩০ মিনিট (30 Minutes)', labelEn: '30 Minutes' },
+  { id: '60', labelBn: '১ ঘন্টা (1 Hour)', labelEn: '1 Hour' },
+  { id: '120', labelBn: '২ ঘন্টা (2 Hours)', labelEn: '2 Hours' },
 ];
 
 const RANGE_OPTIONS: Array<{ id: WifiPowerMode; labelBn: string; labelEn: string; descBn: string; descEn: string }> = [
@@ -422,7 +424,7 @@ export function NetworkManagerView({
         subtitle={isBn ? 'কোনো ডিভাইস যুক্ত না থাকলে কত সময় পর বন্ধ হবে' : 'Auto-sleep delay when idle'}
         onClose={() => setActiveModal('none')}
       >
-        <div className="space-y-2">
+        <div className="divide-y divide-slate-200/80 overflow-hidden rounded-2xl border border-slate-200 dark:divide-slate-700/80 dark:border-slate-700">
           {SLEEP_OPTIONS.map((opt) => {
             const selected = state.battery.sleepTimer === opt.id;
             return (
@@ -430,21 +432,26 @@ export function NetworkManagerView({
                 key={opt.id}
                 type="button"
                 onClick={() => selectSleep(opt.id)}
-                className={`flex w-full items-center justify-between rounded-2xl border px-4 py-3 text-left transition-colors ${
+                className={`flex w-full items-center justify-between px-4 py-3.5 text-left transition-colors ${
                   selected
-                    ? 'border-[#0d7279] bg-teal-50 dark:border-teal-400 dark:bg-teal-950/40'
-                    : 'border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800/50'
+                    ? 'bg-teal-50/80 dark:bg-teal-950/40'
+                    : 'bg-white hover:bg-slate-50 dark:bg-slate-900/70 dark:hover:bg-slate-800/70'
                 }`}
               >
-                <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {isBn ? opt.labelBn : opt.labelEn}
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {isBn ? opt.descBn : opt.descEn}
-                  </p>
-                </div>
-                {selected && <Check className="h-5 w-5 text-[#0d7279] dark:text-teal-400" />}
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {isBn ? opt.labelBn : opt.labelEn}
+                </span>
+                <span
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
+                    selected
+                      ? 'border-cyan-500 dark:border-cyan-400'
+                      : 'border-slate-400 dark:border-slate-500'
+                  }`}
+                >
+                  {selected && (
+                    <span className="h-2.5 w-2.5 rounded-full bg-cyan-500 dark:bg-cyan-400" />
+                  )}
+                </span>
               </button>
             );
           })}

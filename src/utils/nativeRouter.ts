@@ -658,7 +658,12 @@ export async function nativeSetCommand(
   if (!isValidPrivateIp(cleanIp)) return { ok: false, error: 'INVALID_IP' };
 
   const isWifiWrite =
-    goformId.includes('WIFI') || goformId.includes('SSID') || goformId === 'APPLY_WIFI';
+    (goformId.includes('WIFI') || goformId.includes('SSID') || goformId === 'APPLY_WIFI') &&
+    goformId !== 'SET_WIFI_SLEEP_INFO' &&
+    goformId !== 'SET_WIFI_SLEEP_TIME' &&
+    goformId !== 'SET_WIFI_COVERAGE' &&
+    goformId !== 'WIFI_MAC_FILTER' &&
+    goformId !== 'SET_WIFI_MAC_FILTER';
   if (isWifiWrite) {
     const last = routerLastWifiWriteAt.get(cleanIp) ?? 0;
     if (Date.now() - last < 4000) {

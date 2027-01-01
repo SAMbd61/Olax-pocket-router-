@@ -21,7 +21,7 @@ export interface MacFilterEntry {
   mac: string;
   label: string;
 }
-export type SleepTimerOption = 'never' | '10' | '15' | '30' | '60';
+export type SleepTimerOption = 'never' | '5' | '10' | '20' | '30' | '60' | '120';
 export type WifiPowerMode = 'high' | 'medium' | 'eco';
 
 export interface WifiBandConfig {

@@ -26,7 +26,7 @@ export function encodeWifiPasswordBase64(password: string): string {
   }
 }
 
-export function parseBandwidthToSleepMinutes(val: 'never' | '10' | '15' | '30' | '60'): number {
+export function parseBandwidthToSleepMinutes(val: 'never' | '5' | '10' | '20' | '30' | '60' | '120'): number {
   if (val === 'never') return 0;
   return Number(val);
 }
