@@ -800,12 +800,13 @@ export default function App() {
 
   const handlePowerOff = () => {
     void (async () => {
-      let res = await forwardIfLive('SHUTDOWN_DEVICE', {}, true);
+      // Confirmed directly from OLAX V1.1 js/com.js: db.goformId="TURN_OFF_DEVICE"
+      let res = await forwardIfLive('TURN_OFF_DEVICE', {}, true);
       if (!res.ok && res.error === 'ROUTER_REJECTED') {
-        res = await forwardIfLive('POWER_OFF', {}, true);
+        res = await forwardIfLive('SHUTDOWN_DEVICE', {}, true);
       }
       if (!res.ok && res.error === 'ROUTER_REJECTED') {
-        res = await forwardIfLive('SET_POWER_OFF', {}, true);
+        res = await forwardIfLive('POWER_OFF', {}, true);
       }
       if (res.ok) {
         notify(
