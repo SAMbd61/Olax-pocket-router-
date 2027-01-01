@@ -27,12 +27,12 @@ jobs:
 
       - name: Install dependencies and build web bundle
         run: |
-          npm install
+          npm install --include=dev --legacy-peer-deps
           npm run build
 
       - name: Setup Capacitor Android project
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           npx cap add android
 
       - name: Configure Android permissions, cleartext HTTP, and launcher icon
@@ -60,17 +60,18 @@ jobs:
           if [ -f public/pwa-512x512.png ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
             for dir_size in \
-              "mipmap-mdpi:48" \
-              "mipmap-hdpi:72" \
-              "mipmap-xhdpi:96" \
-              "mipmap-xxhdpi:144" \
-              "mipmap-xxxhdpi:192"; do
-              dir="${dir_size%%:*}"
-              sz="${dir_size##*:}"
+              "mipmap-mdpi:48:108" \
+              "mipmap-hdpi:72:162" \
+              "mipmap-xhdpi:96:216" \
+              "mipmap-xxhdpi:144:324" \
+              "mipmap-xxxhdpi:192:432"; do
+              IFS=":" read -r dir sz fsz <<< "$dir_size"
               mkdir -p "android/app/src/main/res/$dir"
               convert public/pwa-512x512.png -resize "${sz}x${sz}" "android/app/src/main/res/$dir/ic_launcher.png"
               convert public/pwa-512x512.png -resize "${sz}x${sz}" "android/app/src/main/res/$dir/ic_launcher_round.png"
-              convert public/pwa-maskable-512x512.png -resize "${sz}x${sz}" "android/app/src/main/res/$dir/ic_launcher_foreground.png"
+              if [ -f public/pwa-maskable-512x512.png ]; then
+                convert public/pwa-maskable-512x512.png -resize "${fsz}x${fsz}" "android/app/src/main/res/$dir/ic_launcher_foreground.png"
+              fi
             done
           fi
           npx cap sync android
