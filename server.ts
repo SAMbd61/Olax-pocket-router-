@@ -1175,8 +1175,8 @@ app.post('/api/router/sms', async (req, res) => {
       ? ['/goform/goform_get_cmd_process', '/reqproc/proc_get']
       : ['/reqproc/proc_get', '/goform/goform_get_cmd_process'];
 
-  const fetchStore = async (memStore: '1' | '2', tags: '10' | '12' | '2') => {
-    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=100&mem_store=${memStore}&tags=${tags}&order_by=order+by+id+desc`;
+  const fetchStore = async (memStore: '0' | '1' | '2', tags: '10' | '12' | '2') => {
+    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=500&mem_store=${memStore}&tags=${tags}&order_by=order+by+id+desc`;
     for (const ep of endpoints) {
       try {
         const { status, text } = await rawRouterHttpRequest(cleanIp, 'GET', `${ep}?${qs}`, undefined, 5000);
@@ -1195,16 +1195,18 @@ app.post('/api/router/sms', async (req, res) => {
   };
 
   try {
-    // Query both device (1) and SIM (2) sequentially so no SMS is missed
+    // Query device (1), SIM (0), and combined (2) sequentially matching com.js data_per_page=500
     const devAll = (await fetchStore('1', '10')) ?? [];
-    const simAll = (await fetchStore('2', '10')) ?? [];
-    let combinedRaw = [...devAll, ...simAll];
+    const simZero = (await fetchStore('0', '10')) ?? [];
+    const simTwo = (await fetchStore('2', '10')) ?? [];
+    let combinedRaw = [...devAll, ...simZero, ...simTwo];
 
     if (combinedRaw.length === 0) {
       const devInbox = (await fetchStore('1', '12')) ?? [];
       const devSent = (await fetchStore('1', '2')) ?? [];
-      const simInbox = (await fetchStore('2', '12')) ?? [];
-      combinedRaw = [...devInbox, ...devSent, ...simInbox];
+      const simInbox = (await fetchStore('0', '12')) ?? [];
+      const simTwoInbox = (await fetchStore('2', '12')) ?? [];
+      combinedRaw = [...devInbox, ...devSent, ...simInbox, ...simTwoInbox];
     }
 
     const seen = new Set<string>();
@@ -1233,7 +1235,7 @@ app.post('/api/router/sms', async (req, res) => {
       .map(({ sortNum: _sortNum, ...rest }) => rest);
 
     console.info(
-      `[router/sms] ${cleanIp} dev=${devAll.length} sim=${simAll.length} total=${messages.length}`
+      `[router/sms] ${cleanIp} store0=${simZero.length} store1=${devAll.length} store2=${simTwo.length} total=${messages.length}`
     );
     res.json({ ok: true, messages });
   } catch (err) {

@@ -731,8 +731,8 @@ export async function nativeFetchSms(ip: string): Promise<{
       ? ['/goform/goform_get_cmd_process', '/reqproc/proc_get']
       : ['/reqproc/proc_get', '/goform/goform_get_cmd_process'];
 
-  const fetchStore = async (memStore: '1' | '2', tags: '10' | '12' | '2') => {
-    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=100&mem_store=${memStore}&tags=${tags}&order_by=order+by+id+desc`;
+  const fetchStore = async (memStore: '0' | '1' | '2', tags: '10' | '12' | '2') => {
+    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=500&mem_store=${memStore}&tags=${tags}&order_by=order+by+id+desc`;
     for (const ep of endpoints) {
       try {
         const res = await nativeGet(cleanIp, `${ep}?${qs}`, 5000);
@@ -748,13 +748,15 @@ export async function nativeFetchSms(ip: string): Promise<{
 
   try {
     const devAll = (await fetchStore('1', '10')) ?? [];
-    const simAll = (await fetchStore('2', '10')) ?? [];
-    let combinedRaw = [...devAll, ...simAll];
+    const simZero = (await fetchStore('0', '10')) ?? [];
+    const simTwo = (await fetchStore('2', '10')) ?? [];
+    let combinedRaw = [...devAll, ...simZero, ...simTwo];
     if (combinedRaw.length === 0) {
       const devInbox = (await fetchStore('1', '12')) ?? [];
       const devSent = (await fetchStore('1', '2')) ?? [];
-      const simInbox = (await fetchStore('2', '12')) ?? [];
-      combinedRaw = [...devInbox, ...devSent, ...simInbox];
+      const simInbox = (await fetchStore('0', '12')) ?? [];
+      const simTwoInbox = (await fetchStore('2', '12')) ?? [];
+      combinedRaw = [...devInbox, ...devSent, ...simInbox, ...simTwoInbox];
     }
     const seen = new Set<string>();
     const deduped = combinedRaw.filter((m, idx) => {
