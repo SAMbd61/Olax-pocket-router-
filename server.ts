@@ -1090,16 +1090,56 @@ function decodeRouterUcs2Hex(raw: unknown): string {
   if (/^[0-9a-fA-F]+$/.test(str) && str.length >= 4 && str.length % 4 === 0) {
     try {
       const units: number[] = [];
+      let hasControl = false;
+      let hasRealUcs2Prefix = false;
       for (let i = 0; i < str.length; i += 4) {
-        units.push(parseInt(str.slice(i, i + 4), 16));
+        const chunk = str.slice(i, i + 4).toUpperCase();
+        const code = parseInt(chunk, 16);
+        if (
+          (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d && code !== 0x00) ||
+          (code >= 0xd800 && code <= 0xdfff && str.length <= 8)
+        ) {
+          hasControl = true;
+          break;
+        }
+        if (
+          chunk.startsWith('00') ||
+          chunk.startsWith('09') || // Bengali / Devanagari
+          chunk.startsWith('06') || // Arabic
+          chunk.startsWith('20') || // Smart punctuation
+          chunk.startsWith('01') ||
+          chunk.startsWith('02')
+        ) {
+          hasRealUcs2Prefix = true;
+        }
+        units.push(code);
       }
-      const decoded = String.fromCharCode(...units).replace(/\0/g, '').trim();
-      if (decoded) return decoded;
+      // Avoid corrupting plain numeric OTPs like "1234" or "20270101" into Unicode glyphs
+      if (!hasControl && (hasRealUcs2Prefix || str.length >= 16)) {
+        const decoded = String.fromCharCode(...units).replace(/\0/g, '').trim();
+        if (decoded) return decoded;
+      }
     } catch {
       // Fallback to raw text
     }
   }
   return str;
+}
+
+function extractUssdRawText(info: Record<string, unknown>): string {
+  let raw = info.ussd_data_info;
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      raw = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      // Keep as string
+    }
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const obj = raw as Record<string, unknown>;
+    return String(obj.ussd_data ?? obj.ussd_content ?? '').trim();
+  }
+  return String(raw ?? '').trim();
 }
 
 function formatRouterSmsDate(raw: unknown): string {
@@ -1135,8 +1175,8 @@ app.post('/api/router/sms', async (req, res) => {
       ? ['/goform/goform_get_cmd_process', '/reqproc/proc_get']
       : ['/reqproc/proc_get', '/goform/goform_get_cmd_process'];
 
-  const fetchStore = async (memStore: '1' | '2') => {
-    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=100&mem_store=${memStore}&tags=10&order_by=order+by+id+desc`;
+  const fetchStore = async (memStore: '1' | '2', tags: '10' | '12' | '2') => {
+    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=100&mem_store=${memStore}&tags=${tags}&order_by=order+by+id+desc`;
     for (const ep of endpoints) {
       try {
         const { status, text } = await rawRouterHttpRequest(cleanIp, 'GET', `${ep}?${qs}`, undefined, 5000);
@@ -1155,28 +1195,46 @@ app.post('/api/router/sms', async (req, res) => {
   };
 
   try {
-    let rawMessages = await fetchStore('1');
-    if (!rawMessages || rawMessages.length === 0) {
-      const simMessages = await fetchStore('2');
-      if (simMessages && simMessages.length > 0) {
-        rawMessages = simMessages;
-      }
+    // Query both device (1) and SIM (2) sequentially so no SMS is missed
+    const devAll = (await fetchStore('1', '10')) ?? [];
+    const simAll = (await fetchStore('2', '10')) ?? [];
+    let combinedRaw = [...devAll, ...simAll];
+
+    if (combinedRaw.length === 0) {
+      const devInbox = (await fetchStore('1', '12')) ?? [];
+      const devSent = (await fetchStore('1', '2')) ?? [];
+      const simInbox = (await fetchStore('2', '12')) ?? [];
+      combinedRaw = [...devInbox, ...devSent, ...simInbox];
     }
 
-    const list = Array.isArray(rawMessages) ? rawMessages : [];
-    const messages = list.map((m, idx) => {
-      const tag = String(m.tag ?? '0');
-      const isSent = tag === '2' || tag === '3' || tag === '4';
-      return {
-        id: String(m.id ?? `sms-${idx}`),
-        folder: isSent ? ('sent' as const) : ('inbox' as const),
-        sender: String(m.number ?? '').trim() || 'Unknown',
-        body: decodeRouterUcs2Hex(m.content),
-        timestamp: formatRouterSmsDate(m.date),
-        read: tag !== '1',
-      };
+    const seen = new Set<string>();
+    const deduped = combinedRaw.filter((m, idx) => {
+      const key = `${String(m.id ?? idx)}|${String(m.number ?? '')}|${String(m.date ?? '')}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     });
 
+    const messages = deduped
+      .map((m, idx) => {
+        const tag = String(m.tag ?? '0');
+        const isSent = tag === '2' || tag === '3' || tag === '4';
+        return {
+          id: String(m.id ?? `sms-${idx}`),
+          folder: isSent ? ('sent' as const) : ('inbox' as const),
+          sender: String(m.number ?? '').trim() || 'Unknown',
+          body: decodeRouterUcs2Hex(m.content),
+          timestamp: formatRouterSmsDate(m.date),
+          read: tag !== '1',
+          sortNum: Number(m.id ?? 0),
+        };
+      })
+      .sort((a, b) => (b.timestamp.localeCompare(a.timestamp) || b.sortNum - a.sortNum))
+      .map(({ sortNum: _sortNum, ...rest }) => rest);
+
+    console.info(
+      `[router/sms] ${cleanIp} dev=${devAll.length} sim=${simAll.length} total=${messages.length}`
+    );
     res.json({ ok: true, messages });
   } catch (err) {
     res.status(502).json({
@@ -1188,13 +1246,15 @@ app.post('/api/router/sms', async (req, res) => {
 });
 
 app.post('/api/router/ussd', async (req, res) => {
-  const { ip, code } = req.body ?? {};
+  const { ip, code, mode } = req.body ?? {};
   if (!isValidPrivateRouterIp(ip)) {
     res.status(400).json({ ok: false, error: 'INVALID_IP' });
     return;
   }
+  const cleanMode: 'send' | 'reply' | 'cancel' =
+    mode === 'reply' ? 'reply' : mode === 'cancel' ? 'cancel' : 'send';
   const cleanCode = typeof code === 'string' ? code.trim() : '';
-  if (!cleanCode || !/^[*#0-9+]+$/.test(cleanCode)) {
+  if (cleanMode !== 'cancel' && (!cleanCode || !/^[*#0-9+]+$/.test(cleanCode))) {
     res.status(400).json({ ok: false, error: 'INVALID_USSD_CODE' });
     return;
   }
@@ -1212,17 +1272,41 @@ app.post('/api/router/ussd', async (req, res) => {
 
   routerWriteInFlight.add(cleanIp);
   try {
-    const sendRes = await postRouterSet(
+    if (cleanMode === 'cancel') {
+      await postRouterSet(
+        cleanIp,
+        'USSD_PROCESS',
+        { USSD_operator: 'ussd_cancel', notCallback: 'true' },
+        5000
+      ).catch(() => ({}));
+      res.json({ ok: true, reply: '', flag: 'cancelled' });
+      return;
+    }
+
+    // Snapshot previous reply so we never immediately return stale data from the last dial
+    const prevInfo = (await fetchRouterGet(
       cleanIp,
-      'USSD_PROCESS',
-      {
-        USSD_operator: 'ussd_send',
-        USSD_send_number: cleanCode,
-        notCallback: 'true',
-      },
-      7000
-    );
+      'ussd_write_flag,ussd_data_info',
+      3000,
+      true
+    ).catch(() => ({}))) as Record<string, unknown>;
+    const prevRaw = extractUssdRawText(prevInfo);
+
+    const payload: Record<string, string> = {
+      USSD_operator: cleanMode === 'reply' ? 'ussd_reply' : 'ussd_send',
+      notCallback: 'true',
+    };
+    if (cleanMode === 'reply') {
+      payload.USSD_reply_number = cleanCode;
+    } else {
+      payload.USSD_send_number = cleanCode;
+    }
+
+    const sendRes = await postRouterSet(cleanIp, 'USSD_PROCESS', payload, 8000);
     const sendCode = String(sendRes.result ?? '');
+    console.info(
+      `[router/ussd] ${cleanIp} mode=${cleanMode} sendResult=${sendCode || 'empty'}`
+    );
     if (sendCode === 'failure' || sendCode === 'error' || sendCode === '1') {
       res.status(200).json({
         ok: false,
@@ -1232,9 +1316,10 @@ app.post('/api/router/ussd', async (req, res) => {
       return;
     }
 
-    // Gently poll the router for the carrier USSD reply (up to ~12s)
-    for (let i = 0; i < 8; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 1400));
+    // Poll gently up to ~18s (12 × 1500ms) for Bangladeshi carrier CSFB USSD replies
+    let sawPendingFlag = false;
+    for (let i = 0; i < 12; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
       const info = (await fetchRouterGet(
         cleanIp,
         'ussd_write_flag,ussd_data_info',
@@ -1242,23 +1327,31 @@ app.post('/api/router/ussd', async (req, res) => {
         true
       ).catch(() => ({}))) as Record<string, unknown>;
 
-      const flag = String(info.ussd_write_flag ?? '');
-      const rawData =
-        typeof info.ussd_data_info === 'object' && info.ussd_data_info !== null
-          ? (info.ussd_data_info as Record<string, unknown>).ussd_data
-          : info.ussd_data_info;
+      const flag = String(info.ussd_write_flag ?? '').trim();
+      const rawData = extractUssdRawText(info);
       const decoded = decodeRouterUcs2Hex(rawData);
 
-      if (decoded && (flag === '15' || flag === '16' || flag === '17' || flag === '1' || flag === '0' || !flag)) {
-        res.json({ ok: true, reply: decoded, flag });
-        return;
+      if (flag === '1' || flag === '2' || flag === '3' || flag === '19') {
+        sawPendingFlag = true;
       }
-      if (flag === '14' || flag === '18') {
+
+      if (flag === '14' || flag === '18' || flag === '20') {
+        console.warn(`[router/ussd] ${cleanIp} failed flag=${flag}`);
         res.status(200).json({
           ok: false,
           error: 'USSD_FAILED',
           detail: `flag=${flag}`,
         });
+        return;
+      }
+
+      const isFreshData = Boolean(rawData && (rawData !== prevRaw || sawPendingFlag || i >= 4));
+      const isReadyFlag = flag === '15' || flag === '16' || flag === '17' || flag === '0' || !flag;
+      if (decoded && isFreshData && isReadyFlag) {
+        console.info(
+          `[router/ussd] ${cleanIp} ok flag=${flag || 'none'} replyLen=${decoded.length}`
+        );
+        res.json({ ok: true, reply: decoded, flag });
         return;
       }
     }

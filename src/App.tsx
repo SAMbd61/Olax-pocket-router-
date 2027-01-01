@@ -333,9 +333,12 @@ export default function App() {
     return `${yy};${pad(d.getMonth() + 1)};${pad(d.getDate())};${pad(d.getHours())};${pad(d.getMinutes())};${pad(d.getSeconds())};${tz}`;
   };
 
+  const [smsError, setSmsError] = useState('');
+
   const refreshLiveSms = async (showToast = false) => {
     if (state.connection.mode !== 'live' || smsLoading) return;
     setSmsLoading(true);
+    setSmsError('');
     try {
       const res = await fetchRouterSms(state.connection.gatewayIp);
       if (res.ok && Array.isArray(res.messages)) {
@@ -347,12 +350,12 @@ export default function App() {
               : `Loaded ${res.messages.length} SMS from router.`
           );
         }
-      } else if (showToast) {
-        notify(
-          isBn
-            ? `SMS লোড করা যায়নি (${res.error || 'UNREACHABLE'})।`
-            : `Could not load SMS (${res.error || 'UNREACHABLE'}).`
-        );
+      } else {
+        const msg = isBn
+          ? `SMS লোড করা যায়নি (${res.error || 'UNREACHABLE'})।`
+          : `Could not load SMS (${res.error || 'UNREACHABLE'}).`;
+        setSmsError(msg);
+        if (showToast) notify(msg);
       }
     } finally {
       setSmsLoading(false);
@@ -1806,20 +1809,22 @@ export default function App() {
           <SmsUssdView
             state={state}
             smsLoading={smsLoading}
+            smsError={smsError}
             ussdLoading={ussdLoading}
             onRefreshSms={() => {
               void refreshLiveSms(true);
             }}
             onSendSms={(recipient, body) => {
+              const tempId = `sms-temp-${Date.now()}`;
               setState((p) => ({
                 ...p,
                 sms: [
                   {
-                    id: `sms-${Date.now()}`,
+                    id: tempId,
                     folder: 'sent',
                     sender: recipient,
                     body,
-                    timestamp: isBn ? 'এইমাত্র' : 'Just now',
+                    timestamp: isBn ? 'পাঠানো হচ্ছে...' : 'Sending...',
                     read: true,
                   },
                   ...p.sms,
@@ -1834,12 +1839,28 @@ export default function App() {
                     MessageBody: encodeUcs2Hex(body),
                     ID: '-1',
                     encode_type: 'UNICODE',
+                    notCallback: 'true',
                   },
                   true
                 );
                 if (res.ok) {
+                  setState((p) => ({
+                    ...p,
+                    sms: p.sms.map((m) =>
+                      m.id === tempId
+                        ? { ...m, timestamp: isBn ? 'এইমাত্র' : 'Just now' }
+                        : m
+                    ),
+                  }));
                   notify(isBn ? 'SMS পাঠানো হয়েছে।' : 'SMS sent.');
+                  window.setTimeout(() => {
+                    void refreshLiveSms(false);
+                  }, 1800);
                 } else {
+                  setState((p) => ({
+                    ...p,
+                    sms: p.sms.filter((m) => m.id !== tempId),
+                  }));
                   const reason = res.detail || res.error || 'UNREACHABLE';
                   notify(
                     isBn
@@ -1854,14 +1875,39 @@ export default function App() {
                 ...p,
                 sms: p.sms.map((m) => (m.id === id ? { ...m, read: true } : m)),
               }));
-              void forwardIfLive('SET_MSG_READ', { msg_id: id, tag: '0' });
+              if (!id.startsWith('sms-')) {
+                void forwardIfLive('SET_MSG_READ', {
+                  msg_id: `${id};`,
+                  tag: '0',
+                  notCallback: 'true',
+                });
+              }
             }}
             onDeleteSms={(id) => {
               setState((p) => ({ ...p, sms: p.sms.filter((m) => m.id !== id) }));
-              void forwardIfLive('DELETE_SMS', { msg_id: id });
-              notify(isBn ? 'মেসেজ মুছে ফেলা হয়েছে' : 'Message deleted');
+              if (!id.startsWith('sms-')) {
+                void (async () => {
+                  const res = await forwardIfLive(
+                    'DELETE_SMS',
+                    { msg_id: `${id};`, notCallback: 'true' },
+                    true
+                  );
+                  if (res.ok) {
+                    notify(isBn ? 'মেসেজ মুছে ফেলা হয়েছে' : 'Message deleted');
+                  } else {
+                    notify(
+                      isBn
+                        ? `মেসেজ মুছতে ব্যর্থ (${res.detail || res.error || 'error'})`
+                        : `Delete failed (${res.detail || res.error || 'error'})`
+                    );
+                    void refreshLiveSms(false);
+                  }
+                })();
+              } else {
+                notify(isBn ? 'মেসেজ মুছে ফেলা হয়েছে' : 'Message deleted');
+              }
             }}
-            onRunUssd={async (code) => {
+            onRunUssd={async (code, mode = 'send') => {
               if (state.connection.mode !== 'live') {
                 return isBn
                   ? 'লাইভ রাউটার সংযুক্ত নেই।'
@@ -1869,7 +1915,10 @@ export default function App() {
               }
               setUssdLoading(true);
               try {
-                const res = await executeRouterUssd(state.connection.gatewayIp, code);
+                const res = await executeRouterUssd(state.connection.gatewayIp, code, mode);
+                if (mode === 'cancel') {
+                  return '';
+                }
                 if (res.ok && res.reply) {
                   notify(isBn ? `USSD উত্তর পাওয়া গেছে (${code})` : `USSD reply received (${code})`);
                   return res.reply;

@@ -6,17 +6,28 @@ import { BD_CARRIER_PRESETS } from '../data/presets';
 interface SmsUssdViewProps {
   state: RouterState;
   smsLoading?: boolean;
+  smsError?: string;
   ussdLoading?: boolean;
   onRefreshSms: () => void;
   onSendSms: (recipient: string, body: string) => void;
   onMarkRead: (id: string) => void;
   onDeleteSms: (id: string) => void;
-  onRunUssd: (code: string) => Promise<string>;
+  onRunUssd: (code: string, mode?: 'send' | 'reply' | 'cancel') => Promise<string>;
+}
+
+function matchCarrierPreset(rawCarrier: string) {
+  const c = rawCarrier.trim().toLowerCase();
+  if (c.includes('robi')) return BD_CARRIER_PRESETS.find((p) => p.name === 'Robi') ?? BD_CARRIER_PRESETS[0];
+  if (c.includes('airtel')) return BD_CARRIER_PRESETS.find((p) => p.name === 'Airtel') ?? BD_CARRIER_PRESETS[0];
+  if (c.includes('banglalink') || c === 'bl' || c.includes('bl ')) return BD_CARRIER_PRESETS.find((p) => p.name === 'Banglalink') ?? BD_CARRIER_PRESETS[0];
+  if (c.includes('teletalk') || c === 'tt') return BD_CARRIER_PRESETS.find((p) => p.name === 'Teletalk') ?? BD_CARRIER_PRESETS[0];
+  return BD_CARRIER_PRESETS.find((p) => p.name === 'Grameenphone') ?? BD_CARRIER_PRESETS[0];
 }
 
 export function SmsUssdView({
   state,
   smsLoading = false,
+  smsError = '',
   ussdLoading = false,
   onRefreshSms,
   onSendSms,
@@ -33,11 +44,16 @@ export function SmsUssdView({
   const [recipient, setRecipient] = useState('');
   const [body, setBody] = useState('');
 
-  const [ussdCode, setUssdCode] = useState('*121*1*2#');
+  const [ussdCode, setUssdCode] = useState('*121#');
+  const [ussdReplyDraft, setUssdReplyDraft] = useState('');
   const [ussdOutput, setUssdOutput] = useState<string>('');
 
-  const carrierPreset =
-    BD_CARRIER_PRESETS.find((c) => c.name === state.carrier) ?? BD_CARRIER_PRESETS[0];
+  const carrierPreset = matchCarrierPreset(state.carrier);
+
+  useEffect(() => {
+    const firstQuick = carrierPreset.ussdQuick[0]?.code;
+    if (firstQuick) setUssdCode(firstQuick);
+  }, [carrierPreset.name]);
 
   const messages = state.sms.filter((m) => {
     if (m.folder !== folder) return false;
@@ -72,18 +88,27 @@ export function SmsUssdView({
     setFolder('sent');
   };
 
-  const handleExecuteUssd = (codeToRun: string) => {
+  const handleExecuteUssd = (codeToRun: string, mode: 'send' | 'reply' | 'cancel' = 'send') => {
     const clean = codeToRun.trim();
-    if (!clean || ussdLoading) return;
-    setUssdCode(clean);
+    if ((mode !== 'cancel' && !clean) || ussdLoading) return;
+    if (mode === 'send') setUssdCode(clean);
+    if (mode === 'cancel') {
+      void (async () => {
+        await onRunUssd('', 'cancel');
+        setUssdOutput('');
+        setUssdReplyDraft('');
+      })();
+      return;
+    }
     setUssdOutput(
       isBn
-        ? `${clean} ডায়াল করা হয়েছে — অপারেটরের উত্তরের জন্য অপেক্ষা করা হচ্ছে...`
-        : `Dialing ${clean} — waiting for carrier reply...`
+        ? `${clean} পাঠানো হয়েছে — অপারেটরের উত্তরের জন্য অপেক্ষা করা হচ্ছে (সর্বোচ্চ ১৮ সেকেন্ড)...`
+        : `Sending ${clean} — waiting for carrier reply (up to 18s)...`
     );
     void (async () => {
-      const reply = await onRunUssd(clean);
+      const reply = await onRunUssd(clean, mode);
       setUssdOutput(reply);
+      if (mode === 'reply') setUssdReplyDraft('');
     })();
   };
 
@@ -236,9 +261,19 @@ export function SmsUssdView({
             </div>
           </div>
 
+          {smsError && (
+            <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300">
+              {smsError}
+            </div>
+          )}
+
           <div className="grid min-h-[300px] grid-cols-1 divide-y divide-slate-200 dark:divide-slate-800 md:grid-cols-12 md:divide-x md:divide-y-0">
             <div className="divide-y divide-slate-100 dark:divide-slate-800 md:col-span-5">
-              {messages.length === 0 ? (
+              {smsLoading && messages.length === 0 ? (
+                <p className="p-6 text-center text-sm text-slate-500">
+                  {isBn ? 'রাউটার থেকে SMS লোড হচ্ছে...' : 'Loading SMS from router...'}
+                </p>
+              ) : messages.length === 0 ? (
                 <p className="p-6 text-center text-sm text-slate-500">
                   {isBn ? 'কোনো মেসেজ নেই' : 'No messages yet'}
                 </p>
@@ -380,13 +415,46 @@ export function SmsUssdView({
           </div>
 
           {ussdOutput && (
-            <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-700 dark:bg-slate-900">
-              <p className="mb-1 font-medium text-slate-500 dark:text-slate-400">
-                {isBn ? 'অপারেটর উত্তর:' : 'Carrier Response:'}
-              </p>
+            <div className="mt-4 space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-medium text-slate-500 dark:text-slate-400">
+                  {isBn ? 'অপারেটর উত্তর:' : 'Carrier Response:'}
+                </p>
+                <button
+                  type="button"
+                  disabled={ussdLoading}
+                  onClick={() => handleExecuteUssd('', 'cancel')}
+                  className="text-[11px] font-semibold text-rose-600 hover:underline disabled:opacity-50 dark:text-rose-400"
+                >
+                  {isBn ? 'বন্ধ করুন' : 'Cancel'}
+                </button>
+              </div>
               <p className="whitespace-pre-wrap leading-relaxed text-slate-800 dark:text-slate-200">
                 {ussdOutput}
               </p>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (ussdReplyDraft.trim()) handleExecuteUssd(ussdReplyDraft, 'reply');
+                }}
+                className="flex gap-2 border-t border-slate-200 pt-2.5 dark:border-slate-700"
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={ussdReplyDraft}
+                  onChange={(e) => setUssdReplyDraft(e.target.value)}
+                  placeholder={isBn ? 'মেনু রিপ্লাই (যেমন: 1)' : 'Reply (e.g. 1)'}
+                  className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-teal-600 focus:outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <button
+                  type="submit"
+                  disabled={ussdLoading || !ussdReplyDraft.trim()}
+                  className="shrink-0 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600"
+                >
+                  {isBn ? 'রিপ্লাই' : 'Reply'}
+                </button>
+              </form>
             </div>
           )}
         </section>

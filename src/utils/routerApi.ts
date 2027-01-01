@@ -207,7 +207,8 @@ export async function fetchRouterSms(
 
 export async function executeRouterUssd(
   ip: string,
-  code: string
+  code: string,
+  mode: 'send' | 'reply' | 'cancel' = 'send'
 ): Promise<{
   ok: boolean;
   reply?: string;
@@ -216,12 +217,12 @@ export async function executeRouterUssd(
   error?: string;
   detail?: string;
 }> {
-  if (isNativeCapacitor()) return nativeExecuteUssd(ip, code);
+  if (isNativeCapacitor()) return nativeExecuteUssd(ip, code, mode);
   try {
     const res = await fetch('/api/router/ussd', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ip: ip.trim(), code: code.trim() }),
+      body: JSON.stringify({ ip: ip.trim(), code: code.trim(), mode }),
     });
     return await res.json();
   } catch (err) {

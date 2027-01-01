@@ -366,16 +366,55 @@ function decodeUcs2Hex(raw: unknown): string {
   if (/^[0-9a-fA-F]+$/.test(str) && str.length >= 4 && str.length % 4 === 0) {
     try {
       const units: number[] = [];
+      let hasControl = false;
+      let hasRealUcs2Prefix = false;
       for (let i = 0; i < str.length; i += 4) {
-        units.push(parseInt(str.slice(i, i + 4), 16));
+        const chunk = str.slice(i, i + 4).toUpperCase();
+        const code = parseInt(chunk, 16);
+        if (
+          (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d && code !== 0x00) ||
+          (code >= 0xd800 && code <= 0xdfff && str.length <= 8)
+        ) {
+          hasControl = true;
+          break;
+        }
+        if (
+          chunk.startsWith('00') ||
+          chunk.startsWith('09') ||
+          chunk.startsWith('06') ||
+          chunk.startsWith('20') ||
+          chunk.startsWith('01') ||
+          chunk.startsWith('02')
+        ) {
+          hasRealUcs2Prefix = true;
+        }
+        units.push(code);
       }
-      const decoded = String.fromCharCode(...units).replace(/\0/g, '').trim();
-      if (decoded) return decoded;
+      if (!hasControl && (hasRealUcs2Prefix || str.length >= 16)) {
+        const decoded = String.fromCharCode(...units).replace(/\0/g, '').trim();
+        if (decoded) return decoded;
+      }
     } catch {
       // Fallback
     }
   }
   return str;
+}
+
+function extractUssdRawText(info: Record<string, unknown>): string {
+  let raw = info.ussd_data_info;
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      raw = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      // Keep as string
+    }
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const obj = raw as Record<string, unknown>;
+    return String(obj.ussd_data ?? obj.ussd_content ?? '').trim();
+  }
+  return String(raw ?? '').trim();
 }
 
 function formatSmsDate(raw: unknown): string {
@@ -692,8 +731,8 @@ export async function nativeFetchSms(ip: string): Promise<{
       ? ['/goform/goform_get_cmd_process', '/reqproc/proc_get']
       : ['/reqproc/proc_get', '/goform/goform_get_cmd_process'];
 
-  const fetchStore = async (memStore: '1' | '2') => {
-    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=100&mem_store=${memStore}&tags=10&order_by=order+by+id+desc`;
+  const fetchStore = async (memStore: '1' | '2', tags: '10' | '12' | '2') => {
+    const qs = `isTest=false&cmd=sms_data_total&page=0&data_per_page=100&mem_store=${memStore}&tags=${tags}&order_by=order+by+id+desc`;
     for (const ep of endpoints) {
       try {
         const res = await nativeGet(cleanIp, `${ep}?${qs}`, 5000);
@@ -708,23 +747,38 @@ export async function nativeFetchSms(ip: string): Promise<{
   };
 
   try {
-    let raw = await fetchStore('1');
-    if (!raw || raw.length === 0) {
-      const sim = await fetchStore('2');
-      if (sim && sim.length > 0) raw = sim;
+    const devAll = (await fetchStore('1', '10')) ?? [];
+    const simAll = (await fetchStore('2', '10')) ?? [];
+    let combinedRaw = [...devAll, ...simAll];
+    if (combinedRaw.length === 0) {
+      const devInbox = (await fetchStore('1', '12')) ?? [];
+      const devSent = (await fetchStore('1', '2')) ?? [];
+      const simInbox = (await fetchStore('2', '12')) ?? [];
+      combinedRaw = [...devInbox, ...devSent, ...simInbox];
     }
-    const messages = (raw ?? []).map((m, idx) => {
-      const tag = String(m.tag ?? '0');
-      const isSent = tag === '2' || tag === '3' || tag === '4';
-      return {
-        id: String(m.id ?? `sms-${idx}`),
-        folder: isSent ? ('sent' as const) : ('inbox' as const),
-        sender: String(m.number ?? '').trim() || 'Unknown',
-        body: decodeUcs2Hex(m.content),
-        timestamp: formatSmsDate(m.date),
-        read: tag !== '1',
-      };
+    const seen = new Set<string>();
+    const deduped = combinedRaw.filter((m, idx) => {
+      const key = `${String(m.id ?? idx)}|${String(m.number ?? '')}|${String(m.date ?? '')}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     });
+    const messages = deduped
+      .map((m, idx) => {
+        const tag = String(m.tag ?? '0');
+        const isSent = tag === '2' || tag === '3' || tag === '4';
+        return {
+          id: String(m.id ?? `sms-${idx}`),
+          folder: isSent ? ('sent' as const) : ('inbox' as const),
+          sender: String(m.number ?? '').trim() || 'Unknown',
+          body: decodeUcs2Hex(m.content),
+          timestamp: formatSmsDate(m.date),
+          read: tag !== '1',
+          sortNum: Number(m.id ?? 0),
+        };
+      })
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.sortNum - a.sortNum)
+      .map(({ sortNum: _sortNum, ...rest }) => rest);
     return { ok: true, messages };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'UNREACHABLE' };
@@ -733,7 +787,8 @@ export async function nativeFetchSms(ip: string): Promise<{
 
 export async function nativeExecuteUssd(
   ip: string,
-  code: string
+  code: string,
+  mode: 'send' | 'reply' | 'cancel' = 'send'
 ): Promise<{
   ok: boolean;
   reply?: string;
@@ -745,7 +800,7 @@ export async function nativeExecuteUssd(
   const cleanIp = ip.trim();
   const cleanCode = code.trim();
   if (!isValidPrivateIp(cleanIp)) return { ok: false, error: 'INVALID_IP' };
-  if (!cleanCode || !/^[*#0-9+]+$/.test(cleanCode)) {
+  if (mode !== 'cancel' && (!cleanCode || !/^[*#0-9+]+$/.test(cleanCode))) {
     return { ok: false, error: 'INVALID_USSD_CODE' };
   }
   if (!routerCookies.has(cleanIp) && !routerAuthenticatedAt.has(cleanIp)) {
@@ -754,36 +809,61 @@ export async function nativeExecuteUssd(
 
   routerWriteInFlight.add(cleanIp);
   try {
-    const sendRes = await nativePostSet(
+    if (mode === 'cancel') {
+      await nativePostSet(
+        cleanIp,
+        'USSD_PROCESS',
+        { USSD_operator: 'ussd_cancel', notCallback: 'true' },
+        5000
+      ).catch(() => ({}));
+      return { ok: true, reply: '', flag: 'cancelled' };
+    }
+
+    const prevInfo = (await nativeFetchCmd(
       cleanIp,
-      'USSD_PROCESS',
-      { USSD_operator: 'ussd_send', USSD_send_number: cleanCode, notCallback: 'true' },
-      7000
-    );
+      'ussd_write_flag,ussd_data_info',
+      3000,
+      true
+    ).catch(() => ({}))) as Record<string, unknown>;
+    const prevRaw = extractUssdRawText(prevInfo);
+
+    const payload: Record<string, string> = {
+      USSD_operator: mode === 'reply' ? 'ussd_reply' : 'ussd_send',
+      notCallback: 'true',
+    };
+    if (mode === 'reply') payload.USSD_reply_number = cleanCode;
+    else payload.USSD_send_number = cleanCode;
+
+    const sendRes = await nativePostSet(cleanIp, 'USSD_PROCESS', payload, 8000);
     const sendCode = String(sendRes.result ?? '');
     if (sendCode === 'failure' || sendCode === 'error' || sendCode === '1') {
       return { ok: false, error: 'ROUTER_REJECTED', detail: `result=${sendCode}` };
     }
 
-    for (let i = 0; i < 8; i++) {
-      await new Promise((r) => setTimeout(r, 1400));
+    let sawPendingFlag = false;
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
       const info = (await nativeFetchCmd(
         cleanIp,
         'ussd_write_flag,ussd_data_info',
         3500,
         true
       ).catch(() => ({}))) as Record<string, unknown>;
-      const flag = String(info.ussd_write_flag ?? '');
-      const rawData =
-        typeof info.ussd_data_info === 'object' && info.ussd_data_info !== null
-          ? (info.ussd_data_info as Record<string, unknown>).ussd_data
-          : info.ussd_data_info;
+      const flag = String(info.ussd_write_flag ?? '').trim();
+      const rawData = extractUssdRawText(info);
       const decoded = decodeUcs2Hex(rawData);
-      if (decoded && (flag === '15' || flag === '16' || flag === '17' || flag === '1' || flag === '0' || !flag)) {
-        return { ok: true, reply: decoded, flag };
+
+      if (flag === '1' || flag === '2' || flag === '3' || flag === '19') {
+        sawPendingFlag = true;
       }
-      if (flag === '14' || flag === '18') {
+      if (flag === '14' || flag === '18' || flag === '20') {
         return { ok: false, error: 'USSD_FAILED', detail: `flag=${flag}` };
+      }
+
+      const isFreshData = Boolean(rawData && (rawData !== prevRaw || sawPendingFlag || i >= 4));
+      const isReadyFlag = flag === '15' || flag === '16' || flag === '17' || flag === '0' || !flag;
+      if (decoded && isFreshData && isReadyFlag) {
+        return { ok: true, reply: decoded, flag };
       }
     }
     return { ok: false, error: 'USSD_TIMEOUT', detail: 'NO_CARRIER_REPLY' };
