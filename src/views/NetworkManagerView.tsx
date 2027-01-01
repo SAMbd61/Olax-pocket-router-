@@ -93,6 +93,7 @@ export function NetworkManagerView({
     onUpdateBattery({ sleepTimer: next });
     onForwardCommand('SET_WIFI_SLEEP_INFO', {
       sysIdleTimeToSleep: String(parseBandwidthToSleepMinutes(next)),
+      notCallback: 'true',
     });
     onNotify(
       isBn ? `Wi-Fi স্লিপ সময় সেট হয়েছে: ${formatSleep(next)}` : `Wi-Fi sleep set to ${formatSleep(next)}`
@@ -104,6 +105,7 @@ export function NetworkManagerView({
     onUpdateBattery({ wifiPowerMode: next });
     onForwardCommand('SET_WIFI_COVERAGE', {
       wifi_coverage: mapWifiPowerToCoverage(next),
+      notCallback: 'true',
     });
     onNotify(
       isBn ? `ব্রডকাস্ট রেঞ্জ সেট হয়েছে: ${formatRange(next)}` : `Broadcast range set to ${formatRange(next)}`

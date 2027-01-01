@@ -92,6 +92,7 @@ const FULL_SYNC_CMDS = [
   'Channel',
   'wifi_coverage',
   'wifi_sleep_time',
+  'Sleep_interval',
   'sms_unread_num',
   'imei',
   'iccid',

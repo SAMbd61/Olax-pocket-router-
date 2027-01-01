@@ -671,6 +671,12 @@ export default function App() {
           percent: battPct !== null ? battPct : prev.battery.percent,
           isCharging: d.battery_charging === '1',
           wifiPowerMode: mappedCov ?? prev.battery.wifiPowerMode,
+          sleepTimer: (() => {
+            const raw = String(d.Sleep_interval ?? '').trim();
+            if (raw === '0' || raw === 'never') return 'never';
+            if (raw === '10' || raw === '15' || raw === '30' || raw === '60') return raw;
+            return prev.battery.sleepTimer;
+          })(),
         },
         dataPlan: {
           ...prev.dataPlan,
