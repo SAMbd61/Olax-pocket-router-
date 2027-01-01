@@ -7,6 +7,10 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    base: './',
+    build: {
+      target: 'es2020',
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -47,6 +51,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['assets/aistudio/**', '**/Screenshot_*.png'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {

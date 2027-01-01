@@ -29,10 +29,11 @@ jobs:
         run: |
           npm install --include=dev --legacy-peer-deps
           npm run build
+          rm -rf dist/assets/aistudio dist/sw.js dist/workbox-*.js
 
       - name: Setup Capacitor Android project
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
           npx cap add android
 
       - name: Configure Android permissions, cleartext HTTP, and launcher icon
@@ -75,6 +76,7 @@ jobs:
             done
           fi
           npx cap sync android
+          ls -la android/app/src/main/assets/public android/app/src/main/assets/public/assets
 
       - name: Compile debug APK
         working-directory: android

@@ -32,6 +32,7 @@ import {
   routerSetCommand,
   syncRouterStatus,
 } from './utils/routerApi';
+import { isNativeCapacitor } from './utils/nativeRouter';
 import {
   computeLteBandHexMask,
   encodeWifiPasswordBase64,
@@ -287,6 +288,7 @@ export default function App() {
   const [ussdLoading, setUssdLoading] = useState(false);
 
   const isLocalOrLanHost = () => {
+    if (isNativeCapacitor()) return true;
     const h = window.location.hostname;
     return (
       h === 'localhost' ||
