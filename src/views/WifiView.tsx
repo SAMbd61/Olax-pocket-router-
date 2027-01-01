@@ -24,6 +24,7 @@ interface WifiViewProps {
   state: RouterState;
   onToggleData: (next: boolean) => void;
   onSaveBand: (band: WifiBandKey, next: WifiBandConfig) => void;
+  onUpdateMaxUsers: (band: WifiBandKey, maxUsers: number) => void;
   onUpdateFlags: (
     patch: Partial<
       Pick<RouterState, 'showWifiPassword' | 'showWifiBarcode' | 'showSimNumber' | 'simPhoneNumber'>
@@ -39,6 +40,7 @@ export function WifiView({
   state,
   onToggleData,
   onSaveBand,
+  onUpdateMaxUsers,
   onUpdateFlags,
   onNotify,
 }: WifiViewProps) {
@@ -416,7 +418,11 @@ export function WifiView({
       <ActionModal
         open={editingPanel === 'users'}
         title={isBn ? 'সর্বোচ্চ ডিভাইস সীমা' : 'Maximum Users'}
-        subtitle={isBn ? 'Olax M100 সর্বোচ্চ ১৬টি ডিভাইস সমর্থন করে' : 'Up to 16 simultaneous devices'}
+        subtitle={
+          isBn
+            ? 'এই রাউটারটি সর্বোচ্চ ১০টি ডিভাইস সমর্থন করে'
+            : 'Up to 10 simultaneous devices'
+        }
         onClose={() => setEditingPanel('none')}
       >
         <div className="mb-3 flex items-center justify-between">
@@ -424,17 +430,22 @@ export function WifiView({
             {isBn ? 'নির্বাচিত সীমা' : 'Selected Limit'}
           </span>
           <span className="font-mono text-xl font-bold tabular-nums text-[#0d7279] dark:text-teal-400">
-            {draft.maxUsers} / 16
+            {Math.min(10, Math.max(1, draft.maxUsers))} / 10
           </span>
         </div>
         <input
           type="range"
           min={1}
-          max={16}
-          value={draft.maxUsers}
+          max={10}
+          value={Math.min(10, Math.max(1, draft.maxUsers))}
           onChange={(e) => setDraft((p) => ({ ...p, maxUsers: Number(e.target.value) }))}
           className="studio-slider w-full bg-slate-200 dark:bg-slate-700"
         />
+        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+          {isBn
+            ? 'এখানে শুধু ডিভাইস সীমা বদলাবে — Wi-Fi নাম ও পাসওয়ার্ড পরিবর্তন হবে না।'
+            : 'Updates only the device limit without touching SSID or password.'}
+        </p>
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"
@@ -445,7 +456,10 @@ export function WifiView({
           </button>
           <button
             type="button"
-            onClick={handleSaveDraft}
+            onClick={() => {
+              onUpdateMaxUsers(selectedBand, Math.min(10, Math.max(1, draft.maxUsers)));
+              setEditingPanel('none');
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[#0d7279] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0b5c63]"
           >
             <Save className="h-3.5 w-3.5" />

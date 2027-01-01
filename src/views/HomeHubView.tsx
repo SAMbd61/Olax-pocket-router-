@@ -94,8 +94,8 @@ export function HomeHubView({
       id: 'controls',
       labelBn: 'কন্ট্রোল ও লিমিট',
       labelEn: 'Controls',
-      subBn: `${activeDevicesCount}/16 যুক্ত`,
-      subEn: `${activeDevicesCount}/16 linked`,
+      subBn: `${activeDevicesCount}/${Math.min(10, state.wifi['2.4ghz'].maxUsers || 10)} যুক্ত`,
+      subEn: `${activeDevicesCount}/${Math.min(10, state.wifi['2.4ghz'].maxUsers || 10)} linked`,
       icon: SlidersHorizontal,
       animClass: 'olax-anim-pop-tilt',
       rgbClass: 'olax-rgb-3',
@@ -351,7 +351,7 @@ export function HomeHubView({
             </span>
           </span>
           <span className="font-mono text-xs font-bold tabular-nums text-indigo-700 dark:text-cyan-300">
-            {activeDevicesCount} / 16
+            {activeDevicesCount} / {Math.min(10, state.wifi['2.4ghz'].maxUsers || 10)}
           </span>
         </button>
 

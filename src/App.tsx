@@ -892,7 +892,8 @@ export default function App() {
       next.security === 'WPA/WPA2-PSK' ? 'WPAPSKWPA2PSK' : 'WPA2PSK';
     // Confirmed from OLAX V1.1 js/wifi.js: cipher=1 for WPA2PSK, 2 for WPAPSKWPA2PSK
     const cipherVal = effectiveAuth === 'WPA2PSK' ? '1' : '2';
-    const safeNext: WifiBandConfig = { ...next, ssid: cleanSsid };
+    const safeMaxUsers = Math.min(10, Math.max(1, Math.round(next.maxUsers || 10)));
+    const safeNext: WifiBandConfig = { ...next, ssid: cleanSsid, maxUsers: safeMaxUsers };
 
     // Confirmed from OLAX V1.1 js/com.js (function cc / function bI)
     const wifiCmd =
@@ -904,7 +905,7 @@ export default function App() {
         ? {
             m_SSID: cleanSsid,
             m_HideSSID: next.hidden ? '1' : '0',
-            m_MAX_Access_num: String(next.maxUsers),
+            m_MAX_Access_num: String(safeMaxUsers),
             m_AuthMode: effectiveAuth,
             cipher: cipherVal,
             m_NoForwarding: '0',
@@ -915,7 +916,7 @@ export default function App() {
         : {
             ssid: cleanSsid,
             broadcastSsidEnabled: next.hidden ? '1' : '0',
-            MAX_Access_num: String(next.maxUsers),
+            MAX_Access_num: String(safeMaxUsers),
             security_mode: effectiveAuth,
             cipher: cipherVal,
             NoForwarding: '0',
@@ -1029,6 +1030,106 @@ export default function App() {
         isBn
           ? `Wi-Fi পরিবর্তন ব্যর্থ (${rawCode})।`
           : `Wi-Fi update failed (${rawCode}).`
+      );
+    })();
+  };
+
+  // Dedicated MAX_Access_num update using SET_WIFI_INFO so SSID/password/security are never touched
+  const handleUpdateMaxUsers = (band: WifiBandKey, maxUsers: number) => {
+    if (isCommandInFlightRef.current) {
+      notify(
+        isBn
+          ? 'আগের কাজ শেষ হচ্ছে — কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
+          : 'Previous command still finishing — please wait a few seconds.'
+      );
+      return;
+    }
+
+    const safeMax = Math.min(10, Math.max(1, Math.round(maxUsers || 10)));
+    const prevBandState = state.wifi[band];
+    const payload: Record<string, string | number | boolean> =
+      band === '5.8ghz'
+        ? { m_MAX_Access_num: String(safeMax) }
+        : { MAX_Access_num: String(safeMax) };
+
+    void (async () => {
+      isCommandInFlightRef.current = true;
+      lastWifiSaveAtRef.current = Date.now();
+      setState((prev) => ({
+        ...prev,
+        wifi: {
+          ...prev.wifi,
+          [band]: { ...prev.wifi[band], maxUsers: safeMax },
+        },
+      }));
+
+      let res: {
+        ok: boolean;
+        error?: string;
+        detail?: string;
+        sessionMissing?: boolean;
+        data?: Record<string, unknown>;
+      } = { ok: false };
+
+      try {
+        res = await forwardIfLive('SET_WIFI_INFO', payload, true);
+      } finally {
+        isCommandInFlightRef.current = false;
+      }
+
+      if (res.ok) {
+        notify(
+          isBn
+            ? `সর্বোচ্চ ডিভাইস সীমা ${safeMax}টি করা হয়েছে (Wi-Fi নাম ও পাসওয়ার্ড অপরিবর্তিত)।`
+            : `Maximum device limit set to ${safeMax} (SSID & password untouched).`
+        );
+        return;
+      }
+
+      if (res.error === 'BUSY') {
+        setState((prev) => ({
+          ...prev,
+          wifi: { ...prev.wifi, [band]: prevBandState },
+        }));
+        notify(
+          isBn
+            ? 'রাউটার এখন ব্যস্ত — কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
+            : 'Router busy — try again in a few seconds.'
+        );
+        return;
+      }
+
+      if (res.sessionMissing) {
+        setState((prev) => ({
+          ...prev,
+          wifi: { ...prev.wifi, [band]: prevBandState },
+        }));
+        try {
+          sessionStorage.removeItem('olax_session_auth');
+        } catch {
+          // Ignore storage errors
+        }
+        setIsAuthenticated(false);
+        notify(
+          isBn
+            ? 'রাউটার সেশন শেষ হয়ে গেছে — অ্যাডমিন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
+            : 'Router session expired — please sign in again.'
+        );
+        return;
+      }
+
+      setState((prev) => ({
+        ...prev,
+        wifi: { ...prev.wifi, [band]: prevBandState },
+      }));
+      const rawCode =
+        res.data?.result !== undefined
+          ? `result=${String(res.data.result)}`
+          : res.detail || res.error || 'error';
+      notify(
+        isBn
+          ? `ডিভাইস সীমা পরিবর্তন ব্যর্থ (${rawCode})।`
+          : `Failed to update device limit (${rawCode}).`
       );
     })();
   };
@@ -1456,6 +1557,7 @@ export default function App() {
             state={state}
             onToggleData={handleToggleData}
             onSaveBand={handleSaveWifiBand}
+            onUpdateMaxUsers={handleUpdateMaxUsers}
             onUpdateFlags={(patch) => setState((p) => ({ ...p, ...patch }))}
             onNotify={notify}
           />
