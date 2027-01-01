@@ -5,6 +5,7 @@ import {
   Globe,
   LayoutGrid,
   Moon,
+  Network,
   Radio,
   Sun,
   Upload,
@@ -22,6 +23,7 @@ interface ToolsViewProps {
   onToggleShortcuts: (next: boolean) => void;
   onSetLanguage: (lang: RouterState['language']) => void;
   onSetTheme: (theme: RouterState['theme']) => void;
+  onSaveGatewayIp: (ip: string) => void;
   onSaveSpeedTest: (record: SpeedTestRecord) => void;
   onImportBackup: (data: Partial<RouterState>) => void;
   onNotify: (msg: string) => void;
@@ -33,6 +35,7 @@ export function ToolsView({
   onToggleShortcuts,
   onSetLanguage,
   onSetTheme,
+  onSaveGatewayIp,
   onSaveSpeedTest,
   onImportBackup,
   onNotify,
@@ -41,7 +44,27 @@ export function ToolsView({
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const [showSpeedPanel, setShowSpeedPanel] = useState(false);
+  const [showIpModal, setShowIpModal] = useState(false);
+  const [ipDraft, setIpDraft] = useState(state.connection.gatewayIp);
+  const [ipError, setIpError] = useState('');
   const latestDown = state.speedTestHistory[0]?.downMbps ?? state.speed.downMbps;
+
+  const handleSaveIpModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanIp = ipDraft.trim();
+    const ipOk = /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(cleanIp);
+    if (!ipOk) {
+      setIpError(
+        isBn
+          ? 'সঠিক প্রাইভেট রাউটার IP দিন (যেমন 192.168.0.1 বা 192.168.8.1)।'
+          : 'Enter a valid private router IP (e.g. 192.168.0.1).'
+      );
+      return;
+    }
+    setIpError('');
+    onSaveGatewayIp(cleanIp);
+    setShowIpModal(false);
+  };
 
   const handleExport = () => {
     downloadJsonFile('olax-m100-backup.json', {
@@ -85,6 +108,19 @@ export function ToolsView({
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+        <TealActionRow
+          title={isBn ? 'রাউটার IP Address *' : 'Router IP Address *'}
+          subtitle={isBn ? 'নতুন IP বসিয়ে Save করলে সাথে সাথে চালু হবে' : 'Enter a new IP and save to switch'}
+          valueLabel={state.connection.gatewayIp}
+          icon={<Network className="h-6 w-6" />}
+          onClick={() => {
+            setIpDraft(state.connection.gatewayIp);
+            setIpError('');
+            setShowIpModal(true);
+          }}
+          showChevron
+        />
+
         <TealActionRow
           title={isBn ? 'ইন্টারনেট স্পিড টেস্ট' : 'Internet Speed Test'}
           subtitle={isBn ? 'ডাউনলোড, আপলোড ও পিং পরীক্ষা করুন' : 'Measure download, upload & ping'}
@@ -181,6 +217,58 @@ export function ToolsView({
           className="hidden"
         />
       </div>
+
+      {/* Router IP Address * Modal */}
+      <ActionModal
+        open={showIpModal}
+        title={isBn ? 'রাউটার IP পরিবর্তন করুন' : 'Change Router IP Address'}
+        subtitle={isBn ? 'যেমন: 192.168.0.1 বা 192.168.8.1' : 'e.g. 192.168.0.1 or 192.168.8.1'}
+        onClose={() => setShowIpModal(false)}
+      >
+        <form onSubmit={handleSaveIpModal} className="space-y-4">
+          <div>
+            <label
+              htmlFor="tools-gateway-ip"
+              className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              IP Address <span className="text-rose-500">*</span>
+            </label>
+            <input
+              id="tools-gateway-ip"
+              type="text"
+              inputMode="decimal"
+              value={ipDraft}
+              onChange={(e) => {
+                setIpDraft(e.target.value);
+                if (ipError) setIpError('');
+              }}
+              placeholder="192.168.0.1"
+              autoFocus
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-sm font-semibold text-slate-900 focus:border-[#0d7279] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+            {ipError && (
+              <p className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
+                {ipError}
+              </p>
+            )}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowIpModal(false)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              {isBn ? 'বাতিল' : 'Cancel'}
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-[#0d7279] px-5 py-2 text-xs font-bold text-white hover:bg-[#0b5e64]"
+            >
+              {isBn ? 'Save করুন' : 'Save'}
+            </button>
+          </div>
+        </form>
+      </ActionModal>
 
       {/* Interactive Live Speed Test Modal */}
       <ActionModal

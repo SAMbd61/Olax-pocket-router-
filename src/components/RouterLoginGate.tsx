@@ -19,6 +19,7 @@ interface RouterLoginGateProps {
   isLocalHost: boolean;
   onToggleLanguage: () => void;
   onToggleTheme: () => void;
+  onSaveGatewayIp: (ip: string) => void;
   onAuthenticated: (info: {
     ip: string;
     model?: string;
@@ -35,22 +36,41 @@ export function RouterLoginGate({
   isLocalHost,
   onToggleLanguage,
   onToggleTheme,
+  onSaveGatewayIp,
   onAuthenticated,
 }: RouterLoginGateProps) {
   const isBn = language === 'bn';
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [showIpEditor, setShowIpEditor] = useState(false);
   const [ipDraft, setIpDraft] = useState(gatewayIp);
+  const [ipSavedMsg, setIpSavedMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [lockSeconds, setLockSeconds] = useState(0);
 
   useEffect(() => {
-    if (!showIpEditor) {
-      setIpDraft(gatewayIp);
+    setIpDraft(gatewayIp);
+  }, [gatewayIp]);
+
+  const handleSaveIp = () => {
+    const cleanIp = ipDraft.trim();
+    const ipOk = /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(cleanIp);
+    if (!ipOk) {
+      setIpSavedMsg('');
+      setError(
+        isBn
+          ? 'সঠিক রাউটার IP দিন (যেমন 192.168.0.1 বা 192.168.8.1)।'
+          : 'Enter a valid private router IP (e.g. 192.168.0.1).'
+      );
+      return;
     }
-  }, [gatewayIp, showIpEditor]);
+    setError('');
+    onSaveGatewayIp(cleanIp);
+    setIpSavedMsg(isBn ? `সেভ হয়েছে: ${cleanIp}` : `Saved: ${cleanIp}`);
+    window.setTimeout(() => setIpSavedMsg(''), 2500);
+  };
+
+
 
   useEffect(() => {
     if (lockSeconds <= 0) return;
@@ -109,6 +129,7 @@ export function RouterLoginGate({
 
       const activeIp = probe.ip || cleanIp;
       setIpDraft(activeIp);
+      onSaveGatewayIp(activeIp);
 
       const login = await loginRouter(activeIp, 'admin', cleanPass);
       if (!login.ok) {
@@ -234,24 +255,43 @@ export function RouterLoginGate({
             </div>
           </div>
 
-          {showIpEditor && (
-            <div>
-              <label
-                htmlFor="olax-gateway-ip"
-                className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200"
-              >
-                {isBn ? 'রাউটার IP ঠিকানা' : 'Router Gateway IP'}
-              </label>
+          <div>
+            <label
+              htmlFor="olax-gateway-ip"
+              className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              <span>
+                IP Address <span className="text-rose-500">*</span>
+              </span>
+              {ipSavedMsg && (
+                <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                  {ipSavedMsg}
+                </span>
+              )}
+            </label>
+            <div className="flex items-center gap-2">
               <input
                 id="olax-gateway-ip"
                 type="text"
+                inputMode="decimal"
                 value={ipDraft}
-                onChange={(e) => setIpDraft(e.target.value)}
-                placeholder="192.168.8.1"
-                className="w-full rounded-2xl border border-white/65 bg-white/30 px-4 py-2.5 font-mono text-sm font-semibold text-slate-900 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none dark:border-white/20 dark:bg-slate-950/30 dark:text-white"
+                onChange={(e) => {
+                  setIpDraft(e.target.value);
+                  if (ipSavedMsg) setIpSavedMsg('');
+                  if (error) setError('');
+                }}
+                placeholder="192.168.0.1"
+                className="min-w-0 flex-1 rounded-2xl border border-white/65 bg-white/30 px-4 py-2.5 font-mono text-sm font-semibold text-slate-900 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none dark:border-white/20 dark:bg-slate-950/30 dark:text-white"
               />
+              <button
+                type="button"
+                onClick={handleSaveIp}
+                className="shrink-0 rounded-2xl border border-white/65 bg-white/45 px-4 py-2.5 text-xs font-bold text-indigo-800 transition-colors hover:bg-white/70 active:scale-95 dark:border-white/20 dark:bg-white/10 dark:text-cyan-300 dark:hover:bg-white/20"
+              >
+                {isBn ? 'সেভ' : 'Save'}
+              </button>
             </div>
-          )}
+          </div>
 
           {error && (
             <div className="flex items-start gap-2 rounded-2xl border border-rose-300/70 bg-rose-500/15 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-500/35 dark:bg-rose-950/45 dark:text-rose-200">
@@ -280,22 +320,9 @@ export function RouterLoginGate({
           </button>
         </div>
 
-        <div className="mt-4 flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
-          <span className="font-mono">IP: {ipDraft || gatewayIp}</span>
-          <button
-            type="button"
-            onClick={() => setShowIpEditor((prev) => !prev)}
-            className="font-semibold text-indigo-700 hover:underline dark:text-cyan-300"
-          >
-            {showIpEditor
-              ? isBn
-                ? 'লুকান'
-                : 'Hide'
-              : isBn
-                ? 'IP পরিবর্তন'
-                : 'Change IP'}
-          </button>
-        </div>
+        <p className="mt-4 text-center font-mono text-[11px] font-medium text-slate-600 dark:text-slate-300">
+          {isBn ? 'বর্তমান রাউটার IP:' : 'Active Router IP:'} {gatewayIp}
+        </p>
       </form>
     </div>
   );

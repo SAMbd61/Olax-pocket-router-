@@ -1350,6 +1350,24 @@ export default function App() {
     notify(isBn ? 'লগআউট হয়েছে' : 'Logged out');
   };
 
+  const handleSaveGatewayIp = (rawIp: string) => {
+    const cleanIp = rawIp.trim();
+    if (!/^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(cleanIp)) {
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      connection: {
+        ...prev.connection,
+        gatewayIp: cleanIp,
+      },
+    }));
+    if (isAuthenticated) {
+      void syncFromLiveRouter(cleanIp, true);
+    }
+    notify(isBn ? `রাউটার IP সেভ হয়েছে: ${cleanIp}` : `Router IP saved: ${cleanIp}`);
+  };
+
   if (!isAuthenticated) {
     return (
       <div className="olax-canvas relative min-h-screen text-slate-900 dark:text-slate-100">
@@ -1365,6 +1383,7 @@ export default function App() {
           onToggleTheme={() =>
             setState((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))
           }
+          onSaveGatewayIp={handleSaveGatewayIp}
           onAuthenticated={({ ip, model, protocol, firmware, password }) => {
             try {
               sessionStorage.setItem('olax_session_auth', '1');
@@ -1616,6 +1635,7 @@ export default function App() {
             }}
             onSetLanguage={(lang) => setState((p) => ({ ...p, language: lang }))}
             onSetTheme={(theme) => setState((p) => ({ ...p, theme }))}
+            onSaveGatewayIp={handleSaveGatewayIp}
             onSaveSpeedTest={(record: SpeedTestRecord) =>
               setState((p) => ({
                 ...p,
