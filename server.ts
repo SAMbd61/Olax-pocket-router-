@@ -265,6 +265,13 @@ const ALLOWED_GET_CMDS = new Set([
   'product_type',
   'project_mode',
   'lan_ipaddr',
+  'lan_netmask',
+  'dhcpEnabled',
+  'dhcpStart',
+  'dhcpEnd',
+  'dhcpLease_hour',
+  'lan_dns_mode',
+  'lan_dns_ip',
   'attached_devices',
   'wlan_station_list',
   'wifi_mac_list',
@@ -320,6 +327,7 @@ const ALLOWED_SET_GOFORMS = new Set([
   'RESTORE_FACTORY_SETTINGS',
   'RESULT_RESTORE',
   'RESTORE_FACTORY',
+  'DHCP_SETTING',
   'CLEAR_DATA_STATISTICS',
 ]);
 
@@ -1018,7 +1026,7 @@ app.post('/api/router/set', async (req, res) => {
     const data = await postRouterSet(cleanIp, goformId, safeParams, 8000);
     const code = String(data.result ?? '');
 
-    if (isWifiWrite || goformId.includes('MAC')) {
+    if (isWifiWrite || goformId.includes('MAC') || goformId === 'DHCP_SETTING') {
       const safePairs = Object.entries(safeParams)
         .filter(([k]) => !/pass|psk|key/i.test(k))
         .map(([k, v]) => `${k}=${String(v)}`);

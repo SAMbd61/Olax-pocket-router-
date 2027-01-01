@@ -1350,22 +1350,165 @@ export default function App() {
     notify(isBn ? 'লগআউট হয়েছে' : 'Logged out');
   };
 
-  const handleSaveGatewayIp = (rawIp: string) => {
+  const handleSaveGatewayIp = async (
+    rawIp: string,
+    applyToRouter = true
+  ): Promise<boolean> => {
     const cleanIp = rawIp.trim();
-    if (!/^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(cleanIp)) {
-      return;
+    const match = cleanIp.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!match) return false;
+    const octets = match.slice(1).map(Number);
+    const isPrivate =
+      (octets[0] === 192 && octets[1] === 168) ||
+      octets[0] === 10 ||
+      (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31);
+    if (
+      !isPrivate ||
+      octets.some((n) => Number.isNaN(n) || n < 0 || n > 255) ||
+      octets[3] < 1 ||
+      octets[3] > 254
+    ) {
+      notify(
+        isBn
+          ? 'সঠিক প্রাইভেট রাউটার IP দিন (শেষ সংখ্যা ১–২৫৪, যেমন 192.168.0.1)।'
+          : 'Enter a valid private router IP (last octet 1–254, e.g. 192.168.0.1).'
+      );
+      return false;
     }
-    setState((prev) => ({
-      ...prev,
-      connection: {
-        ...prev.connection,
-        gatewayIp: cleanIp,
-      },
-    }));
-    if (isAuthenticated) {
-      void syncFromLiveRouter(cleanIp, true);
+
+    const oldIp = state.connection.gatewayIp.trim();
+    if (!applyToRouter || cleanIp === oldIp) {
+      setState((prev) => ({
+        ...prev,
+        connection: {
+          ...prev.connection,
+          gatewayIp: cleanIp,
+        },
+      }));
+      if (isAuthenticated) {
+        void syncFromLiveRouter(cleanIp, true);
+      }
+      notify(isBn ? `অ্যাপের রাউটার IP সেভ হয়েছে: ${cleanIp}` : `App router IP saved: ${cleanIp}`);
+      return true;
     }
-    notify(isBn ? `রাউটার IP সেভ হয়েছে: ${cleanIp}` : `Router IP saved: ${cleanIp}`);
+
+    if (!isLocalOrLanHost()) {
+      notify(
+        isBn
+          ? 'ক্লাউড লিংক থেকে আসল রাউটারের Gateway IP বদলানো যায় না। Termux/APK ব্যবহার করুন।'
+          : 'Cannot change real router Gateway IP from cloud preview. Use Termux/APK.'
+      );
+      return false;
+    }
+
+    isCommandInFlightRef.current = true;
+    try {
+      const currentLan = await routerGetCommand(
+        oldIp,
+        'lan_ipaddr,lan_netmask,dhcpEnabled,dhcpStart,dhcpEnd,dhcpLease_hour,lan_dns_mode,lan_dns_ip'
+      );
+      const lanData = currentLan.ok && currentLan.data ? currentLan.data : {};
+      const prefix = `${octets[0]}.${octets[1]}.${octets[2]}`;
+      const routerHost = octets[3];
+      const oldStartHost = Number(String(lanData.dhcpStart ?? '').split('.')[3]);
+      const oldEndHost = Number(String(lanData.dhcpEnd ?? '').split('.')[3]);
+
+      let startHost =
+        Number.isInteger(oldStartHost) && oldStartHost >= 2 && oldStartHost <= 240 && oldStartHost !== routerHost
+          ? oldStartHost
+          : routerHost === 100
+            ? 101
+            : 100;
+      let endHost =
+        Number.isInteger(oldEndHost) && oldEndHost > startHost && oldEndHost <= 254 && oldEndHost !== routerHost
+          ? oldEndHost
+          : Math.min(254, Math.max(startHost + 20, 200));
+      if (endHost === routerHost) endHost = Math.max(startHost + 1, endHost - 1);
+
+      const dhcpType = String(lanData.dhcpEnabled ?? '1') === '0' ? 'DISABLE' : 'SERVER';
+      const netmask = String(lanData.lan_netmask ?? '').trim() || '255.255.255.0';
+      const parsedLease = parseInt(String(lanData.dhcpLease_hour ?? '24'), 10);
+      const leaseHours = Number.isFinite(parsedLease) && parsedLease > 0 ? String(parsedLease) : '24';
+
+      const payload: Record<string, string> = {
+        lanIp: cleanIp,
+        lanNetmask: netmask,
+        lanDhcpType: dhcpType,
+        notCallback: 'true',
+      };
+      if (dhcpType === 'SERVER') {
+        payload.dhcpStart = `${prefix}.${startHost}`;
+        payload.dhcpEnd = `${prefix}.${endHost}`;
+        payload.dhcpLease = leaseHours;
+      }
+
+      const res = await routerSetCommand(oldIp, 'DHCP_SETTING', payload);
+      if (res.sessionMissing) {
+        try {
+          sessionStorage.removeItem('olax_session_auth');
+        } catch {
+          // Ignore storage errors
+        }
+        setIsAuthenticated(false);
+        notify(
+          isBn
+            ? 'রাউটার সেশন শেষ হয়ে গেছে — আবার লগইন করুন।'
+            : 'Router session expired — please sign in again.'
+        );
+        return false;
+      }
+
+      const explicitReject =
+        res.error === 'ROUTER_REJECTED' ||
+        res.error === 'AUTH_OR_REJECTED' ||
+        res.error === 'GOFORM_NOT_ALLOWED' ||
+        res.error === 'INVALID_IP';
+      if (explicitReject) {
+        notify(
+          isBn
+            ? `রাউটার Gateway IP পরিবর্তন গ্রহণ করেনি (${res.detail || res.error})।`
+            : `Router rejected Gateway IP change (${res.detail || res.error}).`
+        );
+        return false;
+      }
+
+      const droppedDuringApply =
+        !res.ok &&
+        (res.error === 'UNREACHABLE' ||
+          /TIMEOUT|ECONNRESET|socket hang up|Failed to fetch/i.test(res.detail || res.error || ''));
+
+      if (!res.ok && !droppedDuringApply) {
+        notify(
+          isBn
+            ? `Gateway IP পরিবর্তন ব্যর্থ (${res.detail || res.error || 'error'})।`
+            : `Gateway IP change failed (${res.detail || res.error || 'error'}).`
+        );
+        return false;
+      }
+
+      setState((prev) => ({
+        ...prev,
+        connection: {
+          ...prev.connection,
+          gatewayIp: cleanIp,
+          lastProbeMessage:
+            prev.language === 'bn'
+              ? `রাউটারের Gateway IP ${cleanIp}-এ পরিবর্তন হচ্ছে।`
+              : `Router Gateway IP changing to ${cleanIp}.`,
+        },
+      }));
+      notify(
+        isBn
+          ? `রাউটারের Gateway IP ${cleanIp}-এ পরিবর্তিত হয়েছে। Wi-Fi পুনরায় যুক্ত হলেই কাজ করবে।`
+          : `Router Gateway IP changed to ${cleanIp}. Reconnect Wi-Fi if prompted.`
+      );
+      window.setTimeout(() => {
+        void syncFromLiveRouter(cleanIp, true);
+      }, 6000);
+      return true;
+    } finally {
+      isCommandInFlightRef.current = false;
+    }
   };
 
   if (!isAuthenticated) {

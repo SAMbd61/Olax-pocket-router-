@@ -23,7 +23,7 @@ interface ToolsViewProps {
   onToggleShortcuts: (next: boolean) => void;
   onSetLanguage: (lang: RouterState['language']) => void;
   onSetTheme: (theme: RouterState['theme']) => void;
-  onSaveGatewayIp: (ip: string) => void;
+  onSaveGatewayIp: (ip: string, applyToRouter: boolean) => Promise<boolean>;
   onSaveSpeedTest: (record: SpeedTestRecord) => void;
   onImportBackup: (data: Partial<RouterState>) => void;
   onNotify: (msg: string) => void;
@@ -46,13 +46,29 @@ export function ToolsView({
   const [showSpeedPanel, setShowSpeedPanel] = useState(false);
   const [showIpModal, setShowIpModal] = useState(false);
   const [ipDraft, setIpDraft] = useState(state.connection.gatewayIp);
+  const [applyIpToRouter, setApplyIpToRouter] = useState(true);
+  const [savingIp, setSavingIp] = useState(false);
   const [ipError, setIpError] = useState('');
   const latestDown = state.speedTestHistory[0]?.downMbps ?? state.speed.downMbps;
 
-  const handleSaveIpModal = (e: React.FormEvent) => {
+  const ipParts = ipDraft.trim().split('.');
+  const isDraftValidPrivate =
+    /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(ipDraft.trim()) &&
+    ipParts.length === 4 &&
+    Number(ipParts[3]) >= 1 &&
+    Number(ipParts[3]) <= 254;
+  const previewPrefix = isDraftValidPrivate ? `${ipParts[0]}.${ipParts[1]}.${ipParts[2]}` : '';
+  const previewStart = previewPrefix ? `${previewPrefix}.${Number(ipParts[3]) === 100 ? 101 : 100}` : '';
+  const previewEnd = previewPrefix ? `${previewPrefix}.200` : '';
+
+  const handleSaveIpModal = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanIp = ipDraft.trim();
-    const ipOk = /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(cleanIp);
+    const parts = cleanIp.split('.').map(Number);
+    const ipOk =
+      /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(cleanIp) &&
+      parts[3] >= 1 &&
+      parts[3] <= 254;
     if (!ipOk) {
       setIpError(
         isBn
@@ -62,8 +78,15 @@ export function ToolsView({
       return;
     }
     setIpError('');
-    onSaveGatewayIp(cleanIp);
-    setShowIpModal(false);
+    setSavingIp(true);
+    try {
+      const ok = await onSaveGatewayIp(cleanIp, applyIpToRouter);
+      if (ok) {
+        setShowIpModal(false);
+      }
+    } finally {
+      setSavingIp(false);
+    }
   };
 
   const handleExport = () => {
@@ -223,9 +246,11 @@ export function ToolsView({
         open={showIpModal}
         title={isBn ? 'রাউটার IP পরিবর্তন করুন' : 'Change Router IP Address'}
         subtitle={isBn ? 'যেমন: 192.168.0.1 বা 192.168.8.1' : 'e.g. 192.168.0.1 or 192.168.8.1'}
-        onClose={() => setShowIpModal(false)}
+        onClose={() => {
+          if (!savingIp) setShowIpModal(false);
+        }}
       >
-        <form onSubmit={handleSaveIpModal} className="space-y-4">
+        <form onSubmit={(e) => void handleSaveIpModal(e)} className="space-y-4">
           <div>
             <label
               htmlFor="tools-gateway-ip"
@@ -244,27 +269,55 @@ export function ToolsView({
               }}
               placeholder="192.168.0.1"
               autoFocus
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-sm font-semibold text-slate-900 focus:border-[#0d7279] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              disabled={savingIp}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-sm font-semibold text-slate-900 focus:border-[#0d7279] focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
             />
+            {isDraftValidPrivate && applyIpToRouter && (
+              <p className="mt-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                DHCP: {previewStart} – {previewEnd}
+              </p>
+            )}
             {ipError && (
               <p className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
                 {ipError}
               </p>
             )}
           </div>
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={applyIpToRouter}
+              onChange={(e) => setApplyIpToRouter(e.target.checked)}
+              disabled={savingIp}
+              className="h-4 w-4 rounded accent-[#0d7279]"
+            />
+            <span>
+              {isBn
+                ? 'রাউটারের আসল Gateway IP পরিবর্তন করুন (DHCP সহ)'
+                : 'Apply to router Gateway IP (with DHCP range)'}
+            </span>
+          </label>
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={savingIp}
               onClick={() => setShowIpModal(false)}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               {isBn ? 'বাতিল' : 'Cancel'}
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-[#0d7279] px-5 py-2 text-xs font-bold text-white hover:bg-[#0b5e64]"
+              disabled={savingIp}
+              className="rounded-xl bg-[#0d7279] px-5 py-2 text-xs font-bold text-white hover:bg-[#0b5e64] disabled:opacity-60"
             >
-              {isBn ? 'Save করুন' : 'Save'}
+              {savingIp
+                ? isBn
+                  ? 'পরিবর্তন হচ্ছে...'
+                  : 'Applying...'
+                : isBn
+                  ? 'Save করুন'
+                  : 'Save'}
             </button>
           </div>
         </form>
