@@ -454,7 +454,20 @@ export async function nativeLoginRouter(
 
     const model = detectModel(meta);
     const firmware = String(meta.wa_inner_version ?? meta.cr_version ?? '');
+    const isAlreadyLoggedIn = String(meta.loginfo ?? '').toLowerCase() === 'ok';
     const lockSec = Number(meta.login_lock_time ?? 0);
+    if (isAlreadyLoggedIn) {
+      routerAuthenticatedAt.set(cleanIp, Date.now());
+      return {
+        ok: true,
+        ip: cleanIp,
+        result: 'already_logged_in',
+        method: 'session',
+        model,
+        protocol: routerProtocol.get(cleanIp) ?? 'reqproc',
+        firmware,
+      };
+    }
     if (Number.isFinite(lockSec) && lockSec > 0) {
       return {
         ok: false,
@@ -468,22 +481,22 @@ export async function nativeLoginRouter(
     }
 
     const allAttempts: Array<{ method: string; payload: Record<string, string> }> = [
-      { method: 'base64', payload: { password: encodeBase64Utf8(password) } },
+      { method: 'base64', payload: { password: encodeBase64Utf8(password), notCallback: 'true' } },
     ];
     if (meta.LD) {
       const h1 = await sha256HexUpper(password);
       const h2 = h1 ? await sha256HexUpper(h1 + meta.LD) : null;
-      if (h2) allAttempts.push({ method: 'sha256_ld', payload: { password: h2 } });
+      if (h2) allAttempts.push({ method: 'sha256_ld', payload: { password: h2, notCallback: 'true' } });
     }
     const token = meta.AD || meta.RD;
     if (token) {
       const h1 = await sha256HexUpper(password);
       const h2 = h1 ? await sha256HexUpper(h1 + token) : null;
       if (h2) {
-        allAttempts.push({ method: 'sha256_ad', payload: { AD: h2, password: h2 } });
+        allAttempts.push({ method: 'sha256_ad', payload: { AD: h2, password: h2, notCallback: 'true' } });
       }
     }
-    allAttempts.push({ method: 'plain', payload: { password } });
+    allAttempts.push({ method: 'plain', payload: { password, notCallback: 'true' } });
 
     const allSaved = loadAuthMethods();
     const saved = allSaved[cleanIp] || Object.values(allSaved)[0] || 'base64';

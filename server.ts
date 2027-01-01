@@ -422,28 +422,39 @@ async function tryLoginRouter(
 
   const model = detectOlaxModel(meta);
   const firmware = String(meta.wa_inner_version ?? meta.cr_version ?? '');
+  const isAlreadyLoggedIn = String(meta.loginfo ?? '').toLowerCase() === 'ok';
   const lockSec = Number(meta.login_lock_time ?? 0);
+  if (isAlreadyLoggedIn) {
+    console.info(
+      `[router/login] ${cleanIp} already logged in (loginfo=ok, login_lock_time=${lockSec || 0}s) — reusing active session`
+    );
+    routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
+    routerAuthenticatedAt.set(cleanIp, Date.now());
+    return { ok: true, result: 'already_logged_in', method: 'session', model, firmware, lastResult: {} };
+  }
   if (Number.isFinite(lockSec) && lockSec > 0) {
     console.warn(`[router/login] ${cleanIp} locked for ${lockSec}s (${model})`);
     return { ok: false, locked: true, lockSeconds: lockSec, model, firmware, lastResult: { result: '3', login_lock_time: lockSec } };
   }
 
-  if (String(meta.loginfo ?? '').toLowerCase() === 'ok' && !cleanPass) {
-    routerLastAuth.set(cleanIp, { username: cleanUser, password: cleanPass });
-    routerAuthenticatedAt.set(cleanIp, Date.now());
-    return { ok: true, result: 'already_logged_in', method: 'session', model, firmware, lastResult: {} };
-  }
-
+  // Exact payload from OLAX V1.1 js/com.js:
+  // goformId:"LOGIN", password: Base64.encode(pass), notCallback: true
   const allAttempts: Array<{ method: string; payload: Record<string, string> }> = [
     {
       method: 'base64',
-      payload: { password: Buffer.from(cleanPass, 'utf8').toString('base64') },
+      payload: {
+        password: Buffer.from(cleanPass, 'utf8').toString('base64'),
+        notCallback: 'true',
+      },
     },
   ];
   if (meta.LD) {
     allAttempts.push({
       method: 'sha256_ld',
-      payload: { password: sha256HexUpper(sha256HexUpper(cleanPass) + meta.LD) },
+      payload: {
+        password: sha256HexUpper(sha256HexUpper(cleanPass) + meta.LD),
+        notCallback: 'true',
+      },
     });
   }
   const token = meta.AD || meta.RD;
@@ -453,12 +464,16 @@ async function tryLoginRouter(
       payload: {
         AD: sha256HexUpper(sha256HexUpper(cleanPass) + token),
         password: sha256HexUpper(sha256HexUpper(cleanPass) + token),
+        notCallback: 'true',
       },
     });
   }
   allAttempts.push({
     method: 'plain',
-    payload: { password: cleanPass },
+    payload: {
+      password: cleanPass,
+      notCallback: 'true',
+    },
   });
 
   const savedMethod =
