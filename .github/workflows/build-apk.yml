@@ -36,16 +36,24 @@ jobs:
           npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
           npx cap add android
 
-      - name: Configure Android permissions, cleartext HTTP, and launcher icon
+      - name: Configure Android permissions, cleartext HTTP, version, and launcher icon
         run: |
           python3 - <<'PY'
+          import os, re
           from pathlib import Path
+
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           text = manifest_path.read_text(encoding="utf-8")
           if 'android:usesCleartextTraffic="true"' not in text:
               text = text.replace(
                   "<application",
                   '<application android:usesCleartextTraffic="true"',
+                  1,
+              )
+          if 'android:testOnly=' not in text:
+              text = text.replace(
+                  "<application",
+                  '<application android:testOnly="false"',
                   1,
               )
           for perm in [
@@ -57,6 +65,19 @@ jobs:
               if perm not in text:
                   text = text.replace("<application", f"    {tag}\n    <application", 1)
           manifest_path.write_text(text, encoding="utf-8")
+
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "2")
+          gradle_path = Path("android/app/build.gradle")
+          gtext = gradle_path.read_text(encoding="utf-8")
+          gtext = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", gtext, count=1)
+          gtext = re.sub(r'versionName\s+"[^"]+"', f'versionName "1.0.{run_num}"', gtext, count=1)
+          if "enableV1Signing" not in gtext and "buildTypes {" in gtext:
+              gtext = gtext.replace(
+                  "buildTypes {",
+                  "signingConfigs {\n        debug {\n            enableV1Signing true\n            enableV2Signing true\n        }\n    }\n    buildTypes {",
+                  1,
+              )
+          gradle_path.write_text(gtext, encoding="utf-8")
           PY
           if [ -f public/pwa-512x512.png ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
@@ -78,9 +99,19 @@ jobs:
           npx cap sync android
           ls -la android/app/src/main/assets/public android/app/src/main/assets/public/assets
 
-      - name: Compile debug APK
+      - name: Compile and verify debug APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: |
+          ./gradlew assembleDebug
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          ls -lh "$APK"
+          unzip -t "$APK" | tail -n 3
+          if [ -n "$ANDROID_HOME" ]; then
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --verbose "$APK"
+            fi
+          fi
 
       - name: Upload Olax APK artifact
         uses: actions/upload-artifact@v4

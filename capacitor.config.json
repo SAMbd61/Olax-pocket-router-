@@ -1,5 +1,5 @@
 {
-  "appId": "com.olax.controller",
+  "appId": "com.olax.routerapp",
   "appName": "Olax",
   "webDir": "dist",
   "server": {

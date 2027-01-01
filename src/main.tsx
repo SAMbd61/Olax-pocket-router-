@@ -11,6 +11,7 @@ function isCapacitorNative(): boolean {
 }
 
 function showFatalBootError(reason: string) {
+  if (/WebSocket closed without opened|\[vite\]/i.test(reason)) return;
   const root = document.getElementById('root');
   if (!root || root.childElementCount > 0) return;
 
