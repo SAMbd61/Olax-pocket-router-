@@ -787,26 +787,41 @@ export default function App() {
 
   const handleFactoryReset = () => {
     void (async () => {
-      const res = await forwardIfLive('RESTORE_FACTORY_SETTINGS', {}, true);
-      if (!res.ok && res.error === 'ROUTER_REJECTED') {
-        await forwardIfLive('RESTORE_FACTORY', {}, true);
+      if (state.connection.mode === 'live') {
+        // Confirmed from OLAX V1.1 js/com.js: RESTORE_FACTORY_SETTINGS & RESULT_RESTORE
+        let res = await forwardIfLive('RESTORE_FACTORY_SETTINGS', { notCallback: 'true' }, true);
+        if (!res.ok && res.error === 'ROUTER_REJECTED') {
+          res = await forwardIfLive('RESULT_RESTORE', { notCallback: 'true' }, true);
+        }
+        if (!res.ok) {
+          const rawCode =
+            res.data?.result !== undefined
+              ? `result=${String(res.data.result)}`
+              : res.detail || res.error || 'error';
+          notify(
+            isBn
+              ? `রাউটার ফ্যাক্টরি রিসেট গ্রহণ করেনি (${rawCode})। প্রয়োজনে রাউটারের রিসেট পিন/বাটন ব্যবহার করুন।`
+              : `Router did not accept Factory Reset (${rawCode}). Check admin login or use the reset button.`
+          );
+          return;
+        }
       }
+      localStorage.removeItem(STORAGE_KEY);
+      setState(INITIAL_ROUTER_STATE);
+      setActiveTab('home');
+      notify(isBn ? 'ফ্যাক্টরি রিসেট কমান্ড পাঠানো হয়েছে।' : 'Factory reset command sent.');
     })();
-    localStorage.removeItem(STORAGE_KEY);
-    setState(INITIAL_ROUTER_STATE);
-    setActiveTab('home');
-    notify(isBn ? 'ফ্যাক্টরি রিসেট সম্পন্ন হয়েছে' : 'Factory reset complete');
   };
 
   const handlePowerOff = () => {
     void (async () => {
       // Confirmed directly from OLAX V1.1 js/com.js: db.goformId="TURN_OFF_DEVICE"
-      let res = await forwardIfLive('TURN_OFF_DEVICE', {}, true);
+      let res = await forwardIfLive('TURN_OFF_DEVICE', { notCallback: 'true' }, true);
       if (!res.ok && res.error === 'ROUTER_REJECTED') {
-        res = await forwardIfLive('SHUTDOWN_DEVICE', {}, true);
+        res = await forwardIfLive('SHUTDOWN_DEVICE', { notCallback: 'true' }, true);
       }
       if (!res.ok && res.error === 'ROUTER_REJECTED') {
-        res = await forwardIfLive('POWER_OFF', {}, true);
+        res = await forwardIfLive('POWER_OFF', { notCallback: 'true' }, true);
       }
       if (res.ok) {
         notify(
