@@ -461,18 +461,17 @@ async function tryLoginRouter(
     payload: { password: cleanPass },
   });
 
-  const savedMethod = routerAuthMethod.get(cleanIp);
-  let attempts: Array<{ method: string; payload: Record<string, string> }>;
-  if (savedMethod) {
-    // Only send the single proven method so we never waste login attempts or trigger lockout
-    const match = allAttempts.find((a) => a.method === savedMethod);
-    attempts = match ? [match] : [allAttempts[0]];
-  } else if (preferredMethodOnly) {
-    attempts = [allAttempts[0]];
-  } else {
-    // First-time discovery: cap at 3 gentle attempts spaced out
-    attempts = allAttempts.slice(0, 3);
-  }
+  const savedMethod =
+    routerAuthMethod.get(cleanIp) ||
+    Array.from(routerAuthMethod.values())[0] ||
+    'base64';
+  // Strictly send 1 single LOGIN POST per click so switching IPs (e.g. 8.1 -> 0.1)
+  // or mistyping once never triggers the router's 3-strike 300s lockout.
+  const match = allAttempts.find((a) => a.method === savedMethod);
+  const attempts: Array<{ method: string; payload: Record<string, string> }> =
+    preferredMethodOnly || savedMethod
+      ? [match ?? allAttempts[0]]
+      : [allAttempts[0]];
 
   let lastResult: Record<string, unknown> = {};
   for (let i = 0; i < attempts.length; i++) {
@@ -832,6 +831,7 @@ app.post('/api/router/login', async (req, res) => {
       res.status(429).json({
         ok: false,
         error: 'AUTH_LOCKED',
+        lockSeconds: auth.lockSeconds ?? 300,
         result: auth.lastResult,
         model: auth.model,
         message: `বারবার চেষ্টার কারণে রাউটার সাময়িকভাবে লগইন লক করেছে। ${waitNote} অপেক্ষা করে অথবা একবার রিস্টার্ট করে আবার চেষ্টা করুন।`,
@@ -1262,7 +1262,7 @@ async function startServer() {
   if (!isProd) {
     const { createServer } = await import('vite');
     const vite = await createServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

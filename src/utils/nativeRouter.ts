@@ -462,7 +462,8 @@ export async function nativeLoginRouter(
         model,
         firmware,
         error: 'AUTH_LOCKED',
-        message: `বারবার চেষ্টার কারণে রাউটার সাময়িকভাবে লগইন লক করেছে। প্রায় ${lockSec} সেকেন্ড অপেক্ষা করুন।`,
+        lockSeconds: lockSec,
+        message: `বারবার চেষ্টার কারণে রাউটার সাময়িকভাবে লগইন লক করেছে। প্রায় ${lockSec} সেকেন্ড অপেক্ষা করুন অথবা রাউটার একবার রিস্টার্ট করুন।`,
       };
     }
 
@@ -484,10 +485,10 @@ export async function nativeLoginRouter(
     }
     allAttempts.push({ method: 'plain', payload: { password } });
 
-    const saved = loadAuthMethods()[cleanIp];
-    const attempts = saved
-      ? [allAttempts.find((a) => a.method === saved) ?? allAttempts[0]]
-      : allAttempts.slice(0, 3);
+    const allSaved = loadAuthMethods();
+    const saved = allSaved[cleanIp] || Object.values(allSaved)[0] || 'base64';
+    // Strictly send 1 single LOGIN POST per click to prevent 3-strike router lockouts
+    const attempts = [allAttempts.find((a) => a.method === saved) ?? allAttempts[0]];
 
     for (let i = 0; i < attempts.length; i++) {
       if (i > 0) await new Promise((r) => setTimeout(r, 400));

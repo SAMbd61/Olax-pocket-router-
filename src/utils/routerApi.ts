@@ -40,6 +40,7 @@ export interface LoginResponse {
   model?: string;
   protocol?: 'reqproc' | 'goform';
   firmware?: string;
+  lockSeconds?: number;
   error?: string;
   message?: string;
 }

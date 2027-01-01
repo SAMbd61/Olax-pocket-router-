@@ -44,12 +44,21 @@ export function RouterLoginGate({
   const [ipDraft, setIpDraft] = useState(gatewayIp);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [lockSeconds, setLockSeconds] = useState(0);
 
   useEffect(() => {
     if (!showIpEditor) {
       setIpDraft(gatewayIp);
     }
   }, [gatewayIp, showIpEditor]);
+
+  useEffect(() => {
+    if (lockSeconds <= 0) return;
+    const t = window.setInterval(() => {
+      setLockSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [lockSeconds]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -103,7 +112,18 @@ export function RouterLoginGate({
 
       const login = await loginRouter(activeIp, 'admin', cleanPass);
       if (!login.ok) {
-        if (login.error === 'AUTH_FAILED') {
+        if (login.error === 'AUTH_LOCKED') {
+          const secs =
+            typeof login.lockSeconds === 'number' && login.lockSeconds > 0
+              ? login.lockSeconds
+              : 180;
+          setLockSeconds(secs);
+          setError(
+            isBn
+              ? `রাউটার সাময়িকভাবে লগইন লক করেছে (${secs} সেকেন্ড)। দ্রুত ঢুকতে রাউটারটি একবার বন্ধ করে চালু করুন।`
+              : `Router temporarily locked (${secs}s). Restart the router to clear it immediately.`
+          );
+        } else if (login.error === 'AUTH_FAILED') {
           setError(
             isBn
               ? 'ভুল অ্যাডমিন পাসওয়ার্ড! সঠিক পাসওয়ার্ড দিয়ে আবার চেষ্টা করুন।'
@@ -242,17 +262,21 @@ export function RouterLoginGate({
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || lockSeconds > 0}
             className="olax-rgb-btn flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-bold text-white transition-transform duration-200 hover:-translate-y-0.5 hover:scale-[1.01] active:scale-95 disabled:opacity-65"
           >
             {submitting && <RotateCw className="h-4 w-4 animate-spin" />}
-            {submitting
+            {lockSeconds > 0
               ? isBn
-                ? 'যাচাই করা হচ্ছে...'
-                : 'Logging in...'
-              : isBn
-                ? 'লগইন করুন'
-                : 'Login'}
+                ? `লকড (${lockSeconds} সেকেন্ড অপেক্ষা করুন)`
+                : `Locked (${lockSeconds}s)`
+              : submitting
+                ? isBn
+                  ? 'যাচাই করা হচ্ছে...'
+                  : 'Logging in...'
+                : isBn
+                  ? 'লগইন করুন'
+                  : 'Login'}
           </button>
         </div>
 
