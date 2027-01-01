@@ -1383,7 +1383,6 @@ export default function App() {
           onToggleTheme={() =>
             setState((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))
           }
-          onSaveGatewayIp={handleSaveGatewayIp}
           onAuthenticated={({ ip, model, protocol, firmware, password }) => {
             try {
               sessionStorage.setItem('olax_session_auth', '1');
